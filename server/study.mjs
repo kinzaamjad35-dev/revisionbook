@@ -167,7 +167,7 @@ async function makePlan(ident, b) {
   let subs = [...new Set((b.subjects && b.subjects.length ? b.subjects : (free ? ['maths'] : ent.subjects)).map(String))];
   if (free) subs = subs.filter((s) => s === 'maths');
   else subs = subs.filter((s) => (ent.subjects || []).includes(s));
-  subs = subs.filter((s) => { try { subjectOk(s); return true; } catch { return false; } }).slice(0, 12);
+  subs = subs.filter((s) => { try { subjectOk(s); return true; } catch { return false; } });
   if (!subs.length) throw new HttpError(402, 'LOCKED', 'Choose subjects that are on your plan.');
   const hours = Math.max(1, Math.min(40, Number(b.hours_per_week) || 5));
   const exam = b.exam_date ? new Date(b.exam_date) : new Date(Date.now() + 8 * 7 * 864e5);
@@ -181,19 +181,32 @@ async function makePlan(ident, b) {
     const hm = await heatmap(ident, { subject: s, student: t.self ? undefined : t.uid });
     for (const x of hm.topics) if (x.questions) pool.push({ subject: s, topic: x.topic, name: x.name, rag: x.rag, w: WEIGHT[x.rag] + Math.min(3, x.open_mistakes) });
   }
-  pool.sort((a, b2) => b2.w - a.w || a.subject.localeCompare(b2.subject) || a.topic.localeCompare(b2.topic));
   const due = (await one("select count(*)::int n from kms.mistakes where user_id=$1 and status='open'", [t.uid])).n;
-  const out = []; let i = 0; const credit = new Map(pool.map((p) => [p.subject + '|' + p.topic, p.w]));
+  // group by subject (weakest topics first inside each subject), then round-robin across subjects so every
+  // subject appears from Week 1; subjects with weaker topics go first in each round
+  const bySub = new Map(subs.map((x) => [x, []]));
+  for (const p of pool) bySub.get(p.subject).push(p);
+  for (const arr of bySub.values()) arr.sort((a, b2) => b2.w - a.w || a.topic.localeCompare(b2.topic));
+  const order = subs.filter((x) => bySub.get(x).length).sort((a, b2) => Math.max(...bySub.get(b2).map((p) => p.w)) - Math.max(...bySub.get(a).map((p) => p.w)));
+  const out = []; let si = 0; const ti = new Map(), credit = new Map(pool.map((p) => [p.subject + '|' + p.topic, p.w]));
   const start = new Date(); start.setUTCHours(0, 0, 0, 0);
   for (let w = 0; w < weeks; w++) {
     const sessions = [];
     const last = w === weeks - 1 && weeks > 1;
     if (due && sessionsPerWeek > 1) sessions.push({ kind: 'mistakes', title: 'Review your Mistake Book', minutes: 30 });
-    if (last) for (const s of subs) sessions.push({ kind: 'mock', subject: s, title: 'Timed mock paper', minutes: 90 });
+    // final week: timed mocks, at most one week's worth; with more subjects than sessions the mock subjects rotate week to week
+    if (last) {
+      const ms = order.length ? order : subs, n = Math.min(ms.length, sessionsPerWeek);
+      for (let k = 0; k < n; k++) { const s = ms[(w * sessionsPerWeek + k) % ms.length]; sessions.push({ kind: 'mock', subject: s, title: 'Timed mock paper', minutes: 90 }); }
+    }
     while (sessions.length < sessionsPerWeek && pool.length) {
-      // weighted round-robin: a topic keeps coming back until its weight is spent, then the cycle refills
+      // pick the next subject in the rotation that still has credit, then its next topic (weakest first) that still has credit
       let p = null;
-      for (let k = 0; k < pool.length && !p; k++) { const c = pool[(i + k) % pool.length]; if (credit.get(c.subject + '|' + c.topic) > 0) { p = c; i = (i + k + 1) % pool.length; } }
+      for (let k = 0; k < order.length && !p; k++) {
+        const sj = order[(si + k) % order.length], arr = bySub.get(sj);
+        const j0 = ti.get(sj) || 0;
+        for (let j = 0; j < arr.length; j++) { const c = arr[(j0 + j) % arr.length]; if (credit.get(c.subject + '|' + c.topic) > 0) { p = c; ti.set(sj, (j0 + j + 1) % arr.length); si = (si + k + 1) % order.length; break; } }
+      }
       if (!p) { for (const c of pool) credit.set(c.subject + '|' + c.topic, c.w); continue; }
       credit.set(p.subject + '|' + p.topic, credit.get(p.subject + '|' + p.topic) - 1);
       sessions.push({ kind: 'practice', subject: p.subject, topic: p.topic, title: p.name, rag: p.rag, minutes: 45 });

@@ -10,7 +10,7 @@ import { content } from './content.mjs';
 import { aiCall } from './ai.mjs';
 import { BANKS, bankPrefix } from './banks.mjs';
 import { HttpError, sha256 } from './util.mjs';
-import { needUser, target, subjectOk, visible, question, topicOf, topicName, addMistake } from './study.mjs';
+import { needUser, target, entOf, subjectOk, visible, question, topicOf, topicName, addMistake } from './study.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let GB = null;
@@ -42,6 +42,16 @@ export function sameAnswer(given, p) {
 }
 export const partsOf = (x) => (x.parts && x.parts.length ? x.parts : [{ label: null, marks: x.marks, answer: x.answer, kind: x.type === 'mcq' ? 'mcq' : 'short' }]);
 export const publicQ = (x) => ({ id: x.id, n: x.n, text: x.text, images: x.images || [], marks: x.marks, topic: topicOf(x), parts: partsOf(x).map((p, i) => ({ i, label: p.label, marks: p.marks, auto: autoMarkable(p) })) });
+
+// full mark scheme for a part: mark steps (with comments), levels-of-response descriptors (and English AO grids), so no row is empty
+export function markSchemeLines(p) {
+  const out = (p.markscheme || []).map((s) => (typeof s === 'string' ? s : (s.mark != null ? s.mark + ': ' : '') + (s.answer ?? '') + (s.comment ? ' (' + s.comment + ')' : '')));
+  const lv = (l) => 'Level ' + l.level + (l.min != null && l.max != null ? ' (' + l.min + '–' + l.max + ' marks)' : '') + ': ' + (l.title ? l.title + ' — ' : '') + (l.desc || '');
+  for (const l of p.levels || []) out.push(lv(l));
+  for (const g of p.grids || []) { if (g.title) out.push(g.title + (g.marks != null ? ' (' + g.marks + ' marks)' : '')); for (const l of g.levels || []) out.push(lv(l)); }
+  if (!out.length && p.answer != null) out.push('Answer: ' + p.answer);
+  return out;
+}
 
 // ---------- predicted grade ----------
 const tierKey = (t) => (t === 'Foundation' ? 'F' : t === 'Higher' ? 'H' : '');
@@ -107,7 +117,7 @@ async function mockSubmit(ident, id, b) {
   for (const x of qs) partsOf(x).forEach((p, i) => {
     const given = String((ans[x.id] || {})[i] ?? '').slice(0, 200);
     const auto = autoMarkable(p);
-    rows.push({ q: x.id, i, label: p.label, topic: topicOf(x), max: Number(p.marks) || 0, auto, given, got: auto && sameAnswer(given, p) ? Number(p.marks) || 0 : 0, answer: p.answer ?? null, markscheme: (p.markscheme || []).map((s) => s.mark + ': ' + s.answer), self: null });
+    rows.push({ q: x.id, i, label: p.label, topic: topicOf(x), max: Number(p.marks) || 0, auto, given, got: auto && sameAnswer(given, p) ? Number(p.marks) || 0 : 0, answer: p.answer ?? null, markscheme: markSchemeLines(p), q_num: x.n ?? null, self: null });
   });
   const res = await finish(mk, u.id, rows, ent);
   await q("update kms.mocks set status=$2, submitted_at=now(), late=$3, rows=$4::jsonb, score=$5, result=$6::jsonb where id=$1", [mk.id, res.pending_self_marks ? 'marking' : 'done', late, JSON.stringify(rows), res.score, JSON.stringify(res)]);
@@ -152,6 +162,23 @@ async function mocks(ident, { student } = {}) {
     sets.push({ set: k.split('|')[0], tier, score, max, prediction: predictSet('8300', tier, score, max) });
   }
   return { student: t.self ? null : t.uid, mocks: list, sets };
+}
+
+async function mockGet(ident, id, { student } = {}) {
+  const t = await target(ident, student);
+  const mk = await one('select * from kms.mocks where id=$1 and user_id=$2', [Number(id), t.uid]);
+  if (!mk) throw new HttpError(404, 'NOT_FOUND', 'No such mock.');
+  if (mk.status === 'open') throw new HttpError(409, 'OPEN', 'This mock has not been submitted yet.');
+  let rows = (typeof mk.rows === 'string' ? JSON.parse(mk.rows) : mk.rows) || [];
+  const res = (typeof mk.result === 'string' ? JSON.parse(mk.result) : mk.result) || {};
+  // older mocks were saved without mark-scheme comments / levels: rebuild their mark scheme from the questions
+  try {
+    const ent = await entOf(t.uid);
+    const qs = (await visible(mk.subject, ent)).filter((x) => x.paper === mk.paper_id);
+    const byId = new Map(qs.map((x) => [x.id, x]));
+    rows = rows.map((r) => { const x = byId.get(r.q); const pt = x && partsOf(x)[r.i]; return { ...r, q_num: r.q_num ?? (x ? x.n ?? null : null), markscheme: pt ? markSchemeLines(pt) : r.markscheme || [] }; });
+  } catch {}
+  return { ok: true, id: mk.id, subject: mk.subject, paper_id: mk.paper_id, status: mk.status, late: mk.late, rows, score: mk.score, max: mk.max_marks, ...res };
 }
 
 // ---------- streaks ----------
@@ -277,6 +304,7 @@ export async function study2Route(p, m, ident, url, readBody) {
   if (p === '/api/study/mock/start' && m === 'POST') return mockStart(ident, await readBody());
   if ((mm = p.match(/^\/api\/study\/mock\/(\d+)\/submit$/)) && m === 'POST') return mockSubmit(ident, mm[1], await readBody());
   if ((mm = p.match(/^\/api\/study\/mock\/(\d+)\/selfmark$/)) && m === 'POST') return mockSelfMark(ident, mm[1], await readBody());
+  if ((mm = p.match(/^\/api\/study\/mock\/(\d+)$/)) && m === 'GET') return mockGet(ident, mm[1], sp);
   if (p === '/api/study/mocks') return mocks(ident, sp);
   if (p === '/api/study/_test/age-mock' && m === 'POST' && process.env.STUDY_TEST_HOOKS === '1' && !process.env.DATABASE_URL && !process.env.SUPABASE_URL) {
     const b = await readBody(); const u = needUser(ident);

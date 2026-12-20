@@ -66,6 +66,7 @@ const Study = (() => {
     box.append(h("div", { class: "card", id: "study-q", "data-q": x.id },
       h("div", { class: "muted small" }, (x.label || "") + " · " + (x.marks || 1) + " mark" + ((x.marks || 1) > 1 ? "s" : "")),
       h("div", { style: { whiteSpace: "pre-wrap", margin: "8px 0" } }, x.text),
+      (x.images || []).map((f) => h("img", { class: "qimg", src: fileSrc(f), style: { maxWidth: "100%" }, alt: "" })),
       h("div", { class: "row", style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
         h("button", { class: "btn ghost sm", id: "hint-next", onclick: () => showHints(Math.min(3, st.hintLevel + 1)) }, "💡 Next hint"),
         h("button", { class: "btn ghost sm", id: "hint-solution", onclick: () => showHints(3) }, "📖 Worked solution"),
@@ -99,8 +100,24 @@ const Study = (() => {
     const cur = await api("plan?" + qs({ student: st.student }));
     const exam = h("input", { type: "date", id: "plan-exam", value: (cur.plan && cur.plan.exam_date) || "" });
     const hrs = h("input", { type: "number", id: "plan-hours", min: 1, max: 40, value: (cur.plan && cur.plan.hours_per_week) || 5, style: { width: "80px" } });
-    box.append(h("div", { class: "card" }, h("label", {}, "Exam date ", exam), " ", h("label", {}, "Hours a week ", hrs), " ",
-      h("button", { class: "btn sm", id: "plan-make", onclick: async () => { try { await api("plan", { exam_date: exam.value || undefined, hours_per_week: Number(hrs.value), student: st.student || undefined }); toast("Plan ready 🗓️", "ok"); render(); } catch (e) { box.append(errBox(e)); } } }, cur.plan ? "Rebuild my plan" : "Make my plan")));
+    const unlocked = subjects();
+    const saved = cur.plan && cur.plan.subjects && cur.plan.subjects.length ? cur.plan.subjects.filter((x) => unlocked.includes(x)) : [];
+    const chosen = new Set(saved.length ? saved : unlocked);
+    const boxes = {};
+    const allBox = h("input", { type: "checkbox", id: "plan-all-subjects" });
+    const syncAll = () => { allBox.checked = unlocked.every((x) => chosen.has(x)); allBox.indeterminate = !allBox.checked && chosen.size > 0; };
+    allBox.onchange = () => { chosen.clear(); if (allBox.checked) unlocked.forEach((x) => chosen.add(x)); for (const x of unlocked) boxes[x].checked = chosen.has(x); syncAll(); };
+    const picker = h("div", { class: "plan-subjects", id: "plan-subjects", style: { display: "flex", flexWrap: "wrap", gap: "6px 14px", margin: "8px 0" } },
+      h("b", { style: { width: "100%" } }, "Subjects in your plan"),
+      unlocked.length > 1 ? h("label", {}, allBox, " All subjects") : null,
+      unlocked.map((x) => h("label", { class: "plan-subject" }, boxes[x] = h("input", { type: "checkbox", class: "plan-subject-box", "data-subject": x, checked: chosen.has(x), onchange: (e) => { if (e.target.checked) chosen.add(x); else chosen.delete(x); syncAll(); } }), " " + subjName(x))));
+    syncAll();
+    box.append(h("div", { class: "card" }, h("label", {}, "Exam date ", exam), " ", h("label", {}, "Hours a week ", hrs), picker,
+      h("button", { class: "btn sm", id: "plan-make", onclick: async () => {
+        const sel = unlocked.filter((x) => chosen.has(x));
+        if (!sel.length) return box.append(h("div", { class: "err" }, "Pick at least one subject for your plan."));
+        try { await api("plan", { exam_date: exam.value || undefined, hours_per_week: Number(hrs.value), subjects: sel, student: st.student || undefined }); toast("Plan ready 🗓️", "ok"); render(); } catch (e) { box.append(errBox(e)); }
+      } }, cur.plan ? "Rebuild my plan" : "Make my plan")));
     if (!cur.plan) return box.append(h("p", { class: "muted" }, "Your plan puts your red and amber topics first, with Mistake Book reviews and a timed mock before the exam."));
     const P = cur.plan;
     if (P.preview) box.append(h("div", { class: "banner info study-locked" }, h("div", {}, "Free accounts see the first week. Unlock a plan for the full schedule up to your exam."), h("button", { class: "btn line sm", onclick: () => go("plans") }, "See plans")));
@@ -147,7 +164,8 @@ const Study = (() => {
     box.append(h("div", { class: "card" }, h("p", {}, "Sit a full paper against the clock. Short answers are marked for you; longer answers you mark yourself against the mark scheme. You get a grade from AQA's published June 2024 boundaries."),
       sel, " ", h("button", { class: "btn sm", id: "mock-start", onclick: async () => { try { st.mock = await api("mock/start", { subject: st.subject, paper: sel.value }); render(); } catch (e) { box.append(errBox(e)); } } }, "⏱️ Start timed mock")));
     if (hist.sets.length) box.append(h("div", { class: "card", id: "mock-sets" }, hist.sets.map((s) => h("div", {}, "Set " + s.set + " (" + s.tier + "): " + s.score + "/" + s.max + " → " + (s.prediction ? "grade " + s.prediction.grade + " · " + s.prediction.boundary : "no boundary")))));
-    box.append(h("ul", { id: "mock-history" }, hist.mocks.filter((m) => m.subject === st.subject).map((m) => h("li", {}, m.paper_id + " · " + m.status + (m.score != null ? " · " + m.score + "/" + m.max_marks : "") + (m.result && m.result.prediction && m.result.prediction.grade ? " · grade " + m.result.prediction.grade : "") + (m.late ? " · late" : "")))));
+    box.append(h("ul", { id: "mock-history" }, hist.mocks.filter((m) => m.subject === st.subject).map((m) => h("li", { "data-id": m.id }, m.paper_id + " · " + m.status + (m.score != null ? " · " + m.score + "/" + m.max_marks : "") + (m.result && m.result.prediction && m.result.prediction.grade ? " · grade " + m.result.prediction.grade : "") + (m.late ? " · late" : ""),
+      m.status !== "open" ? [" ", h("button", { class: "btn line sm mock-view", onclick: async () => { try { const r = await api("mock/" + m.id); st.mock = null; box.innerHTML = ""; mockResult(box, m.id, r, true); } catch (e) { box.append(errBox(e)); } } }, m.status === "marking" ? "Finish marking" : "View mark scheme")] : null))));
   }
   function mockRun(box) {
     const M = st.mock, inputs = {};
@@ -161,21 +179,31 @@ const Study = (() => {
     for (const x of M.questions) box.append(qCard(x, inputs));
     if (typeof renderMath === "function") renderMath(box);
   }
-  function mockResult(box, id, r) {
+  function mockResult(box, id, r, fromHistory) {
     box.append(h("div", { class: "card", id: "mock-result" }, h("h3", {}, "Score: " + r.score + " / " + r.max + " (" + r.pct + "%)" + (r.late ? " · submitted late" : "")),
-      r.pending_self_marks ? h("p", {}, r.pending_self_marks + " answers need you to mark them against the mark scheme below.") : null));
+      r.pending_self_marks ? h("p", {}, r.pending_self_marks + " answers need you to mark them against the mark scheme below.") : null,
+      h("p", { class: "muted small" }, "The full mark scheme for every question is shown below.")));
     const self = {};
     const list = h("div", { id: "mock-rows" });
+    const msBlock = (w) => {
+      const lines = (w.markscheme || []).filter(Boolean);
+      return h("details", { class: "mock-ms", open: true, style: { marginTop: "6px", padding: "6px 10px", background: "rgba(0,0,0,.03)", borderRadius: "6px" } },
+        h("summary", {}, h("b", {}, "Mark scheme")),
+        lines.length ? h("ul", { style: { margin: "4px 0", paddingLeft: "20px" } }, lines.map((l) => h("li", {}, l))) : h("div", {}, "Answer: " + (w.answer ?? "—")),
+        w.answer != null && lines.length && !lines.includes("Answer: " + w.answer) ? h("div", {}, h("b", {}, "Final answer: "), String(w.answer)) : null);
+    };
     for (const w of r.rows) list.append(h("div", { class: "card small mock-row " + (w.auto ? (w.got === w.max ? "right" : "wrong") : "self") },
-      h("b", {}, w.q + (w.label ? " (" + w.label + ")" : "")), " · ", w.auto ? (w.got === w.max ? "✅ " : "❌ ") + w.got + "/" + w.max + " · you: " + (w.given || "—") + " · answer: " + (w.answer ?? "") : "Self-mark: ",
-      !w.auto && r.pending_self_marks ? (self[w.q + "|" + w.i] = h("input", { type: "number", min: 0, max: w.max, value: 0, class: "self-in", style: { width: "60px" } })) : null, !w.auto ? " / " + w.max : null,
-      !w.auto ? h("div", { class: "muted" }, (w.markscheme || []).join(" · ") || ("Answer: " + (w.answer ?? ""))) : null));
+      h("b", {}, (w.q_num != null ? "Q" + w.q_num : w.q) + (w.label ? " (" + w.label + ")" : "")), " · ", w.auto ? (w.got === w.max ? "✅ " : "❌ ") + w.got + "/" + w.max + " · you: " + (w.given || "—") + " · answer: " + (w.answer ?? "") : "Self-mark: ",
+      !w.auto && r.pending_self_marks ? (self[w.q + "|" + w.i] = h("input", { type: "number", min: 0, max: w.max, value: w.self ?? 0, class: "self-in", style: { width: "60px" } })) : null,
+      !w.auto && !r.pending_self_marks && w.self != null ? w.self + "" : null, !w.auto ? " / " + w.max : null,
+      msBlock(w)));
     box.append(list);
     if (r.pending_self_marks) box.append(h("button", { class: "btn", id: "mock-finish", onclick: async () => {
       const marks = {}; for (const [k, el] of Object.entries(self)) marks[k] = Number(el.value);
-      try { const f = await api("mock/" + id + "/selfmark", { marks }); box.innerHTML = ""; mockResult(box, id, f); } catch (e) { box.append(errBox(e)); }
+      try { const f = await api("mock/" + id + "/selfmark", { marks }); box.innerHTML = ""; mockResult(box, id, f, fromHistory); } catch (e) { box.append(errBox(e)); }
     } }, "Finish marking"));
     else box.append(gradeBox(r.prediction));
+    box.append(h("div", { style: { marginTop: "8px" } }, h("button", { class: "btn line sm", id: "mock-back", onclick: () => render() }, "← Back to timed mocks")));
     if (typeof renderMath === "function") renderMath(box);
   }
 
