@@ -2,6 +2,11 @@
 import { q, one } from './db.mjs';
 import { monthKey, addMonths, HttpError } from './util.mjs';
 import { scienceReady } from './banks.mjs';
+import { adminEmails } from './auth.mjs';
+
+// Free trial: a free account can use the Maths sample for 14 days from sign-up, then it locks until a plan is bought.
+export const TRIAL_DAYS = 14;
+export const TRIAL_MSG = 'Your 14-day free trial has ended. Choose a plan to keep revising.';
 
 export async function settings() {
   const rows = await q('select key, value from kms.settings');
@@ -41,6 +46,18 @@ export async function effective(ident) {
     subjects: paid ? subs : [], ai, aiMode: ai ? 'server' : 'none', active: paid, expired, expires_at: e.expires_at,
     group_discount: !!e.group_discount, chosenSubjects: parseJ(e.subjects, []), storedAi: !!e.ai,
   };
+  // free trial clock (admins, tutors and paid plans are never on the trial)
+  const isAdmin = !!u.isAdmin || adminEmails().includes(String(u.email || '').toLowerCase());
+  out.trial = false; out.trial_expired = false; out.trial_days_left = null; out.trial_ends_at = null;
+  if (out.plan === 'free' && e.plan === 'free' && !isAdmin && e.role !== 'tutor' && out.role !== 'tutor') {
+    const row = await one('select created_at from kms.users where id=$1', [u.id]);
+    const created = row && row.created_at ? new Date(row.created_at).getTime() : now;
+    const end = created + TRIAL_DAYS * 864e5;
+    out.trial = true;
+    out.trial_ends_at = new Date(end).toISOString();
+    out.trial_expired = now >= end;
+    out.trial_days_left = out.trial_expired ? 0 : Math.min(TRIAL_DAYS, Math.ceil((end - now) / 864e5));
+  }
   if (ai) {
     const used = await one('select coalesce(sum(credits),0)::int as c, coalesce(sum(cost_usd),0)::float as usd from kms.ai_usage where user_id=$1 and month=$2', [u.id, monthKey()]);
     out.credits_total = (plan ? plan.ai_credits : 0) + (e.bonus_credits || 0);

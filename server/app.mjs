@@ -2,7 +2,7 @@
 import { q, one, beforeRequest, afterRequest } from './db.mjs';
 import { identify, authMode, adminEmails, demoSignup, demoLogin, ensureDemoAdmins, legacyEntry, legacyHashForCode, _resetAuth as resetDemoAdmins } from './auth.mjs';
 import { seed as seedDefaults } from './seed.mjs';
-import { settings, plans, subjects, effective, quote, grant, parseJ } from './ent.mjs';
+import { settings, plans, subjects, effective, quote, grant, parseJ, TRIAL_MSG } from './ent.mjs';
 import { content, fileCheck, fileUrl, servesLocally, fileBytes, typeOf } from './content.mjs';
 import { aiCall, aiConfig, spendThisMonth } from './ai.mjs';
 import { sign, sha256, normCode, randomCode, monthKey, HttpError } from './util.mjs';
@@ -26,6 +26,7 @@ async function readBody(req) {
 }
 const need = (ident) => { if (!ident) throw new HttpError(401, 'SESSION', 'Please sign in.'); return ident; };
 const needAccount = (ident) => { need(ident); if (ident.kind !== 'account') throw new HttpError(403, 'ACCOUNT', 'Please sign in with an account.'); return ident.user; };
+const checkTrial = (ent) => { if (ent && ent.trial_expired) throw new HttpError(402, 'TRIAL_EXPIRED', TRIAL_MSG); };
 const needAdmin = (ident) => { const u = needAccount(ident); if (!u.isAdmin) throw new HttpError(403, 'ADMIN', 'Admins only.'); return u; };
 const newRef = () => 'KMS-' + crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 6);
 
@@ -185,10 +186,12 @@ async function route(req, res) {
     if (p === '/api/redeem' && m === 'POST') return json(res, 200, await redeem(ident, await readBody(req), req));
     if (p.startsWith('/api/content/')) {
       const ent = await effective(need(ident));
+      checkTrial(ent);
       return json(res, 200, await content(p.slice('/api/content/'.length), ent), { 'Cache-Control': 'private, no-store' });
     }
     if (p === '/api/file' || p === '/api/file-url') {
       const ent = await effective(need(ident));
+      checkTrial(ent);
       const path = await fileCheck(url.searchParams.get('path'), ent);
       if (servesLocally(path)) {
         if (p === '/api/file-url') {
@@ -204,8 +207,8 @@ async function route(req, res) {
       if (p === '/api/file-url') return json(res, 200, { url: target });
       res.statusCode = 302; res.setHeader('Location', target); res.setHeader('Cache-Control', 'private, max-age=600'); return res.end();
     }
-    if (p.startsWith('/api/study/')) return json(res, 200, await studyRoute(p, m, ident, url, () => readBody(req)));
-    if (p === '/api/ai' && m === 'POST') return json(res, 200, await aiCall(ident, await readBody(req)));
+    if (p.startsWith('/api/study/')) { if (ident) checkTrial(await effective(ident)); return json(res, 200, await studyRoute(p, m, ident, url, () => readBody(req))); }
+    if (p === '/api/ai' && m === 'POST') { if (ident) checkTrial(await effective(ident)); return json(res, 200, await aiCall(ident, await readBody(req))); }
 
     // ---------- admin (Kinza + Nimrah) ----------
     if (p.startsWith('/api/admin/')) {

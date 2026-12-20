@@ -199,7 +199,12 @@ const Account = (() => {
     const m = document.getElementById("main");
     if (!m || !signedIn()) return;
     const add = (el) => m.prepend(el);
-    if (freeMaths() && ["home", "papers", "originals", "practice"].includes(id))
+    const e = me.ent || {};
+    if (e.trial_expired && !["plans", "account"].includes(id))
+      add(h("div", { class: "banner warn acct-banner", id: "trial-banner" }, h("div", {}, h("b", {}, "⏳ Your 14-day free trial has ended"), h("div", {}, "Choose a plan to keep revising.")), h("button", { class: "btn", onclick: () => go("plans") }, "See plans")));
+    else if (e.trial && !e.trial_expired && ["home", "papers", "originals", "practice", "account", "study"].includes(id))
+      add(h("div", { class: "banner info acct-banner", id: "trial-banner" }, h("div", {}, h("b", {}, `Free trial · ${e.trial_days_left} day${e.trial_days_left === 1 ? "" : "s"} left`), h("div", {}, "You're on the free trial (Maths sample). Choose a plan before it ends to keep revising.")), h("button", { class: "btn line", onclick: () => go("plans") }, "See plans")));
+    if (!e.trial_expired && freeMaths() && ["home", "papers", "originals", "practice"].includes(id))
       add(h("div", { class: "banner info acct-banner", id: "free-banner" }, h("div", {}, h("b", {}, "Free sample"), h("div", {}, "You're seeing a few questions per topic and one full mock set. Unlock Maths for every question and all 27 mock sets.")), h("button", { class: "btn", onclick: () => go("plans") }, "🔓 Unlock Maths")));
     if (me.renew) add(h("div", { class: "banner warn acct-banner", id: "renew-banner" }, h("div", {}, h("b", {}, me.renew.expired ? "Your plan has ended" : `Your plan ends in ${me.renew.days} day${me.renew.days === 1 ? "" : "s"}`), h("div", {}, me.renew.expired ? "Renew to get your subjects and AI back." : "Renew now so nothing gets locked.")), h("button", { class: "btn", onclick: () => go("plans") }, "Renew")));
     if (me.pending && me.pending.length && id === "home") add(h("div", { class: "banner info acct-banner" }, h("div", {}, h("b", {}, "Payment received — waiting for confirmation"), h("div", {}, "Reference " + me.pending[0].ref + ". Your plan switches on as soon as it is confirmed."))));
@@ -239,6 +244,8 @@ const Account = (() => {
     api.loadData = async function () {
       if (!usesApi()) return _load.apply(this, arguments);
       const tutor = Access.isTutor();
+      const trialOver = () => signedIn() && !!(me.ent && me.ent.trial_expired);
+      if (trialOver()) return { spec: { units: [], spec: [] }, papers: { papers: [], reports: [], snapshots: [] }, questions: [], videos: [], extra: { papers: [], questions: [] }, edition: "student", originals: { questions: [], papers: [] }, dataDir: "", extraDir: "" };
       const get = (f) => apiJson("content/" + f);
       const [spec, papers, questions, videos, oq, op] = await Promise.all([
         get(tutor ? "spec.json" : "spec_student.json"), tutor ? get("papers.json") : { papers: [], reports: [], snapshots: [] }, tutor ? get("questions.json") : [],
@@ -338,7 +345,33 @@ const Account = (() => {
       el.onclick = () => go("account");
     };
     const _go = go;
-    go = function (id) { _go(id); banners(id); };
+    const TRIAL_OPEN = new Set(["plans", "account", "settings", "admin", "howitworks"]);
+    go = function (id) {
+      if (signedIn() && me.ent && me.ent.trial_expired && !TRIAL_OPEN.has(id)) {
+        S.screen = id;
+        const m = document.getElementById("main");
+        if (m) {
+          m.innerHTML = "";
+          document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.go === id));
+          m.append(trialCard());
+        }
+        banners(id);
+        return;
+      }
+      _go(id); banners(id);
+    };
+  }
+
+  function trialCard() {
+    const pending = me.pending && me.pending.length;
+    return h("div", { class: "card trial-ended", id: "trial-ended", style: { maxWidth: "620px", margin: "30px auto", textAlign: "center", padding: "28px" } },
+      h("div", { style: { fontSize: "44px" } }, "⏳"),
+      h("h1", {}, "Your 14-day free trial has ended"),
+      h("p", { class: "sub" }, "Your 14-day free trial has ended. Choose a plan to keep revising."),
+      pending ? h("div", { class: "banner info" }, h("div", {}, h("b", {}, "Payment received — waiting for confirmation"), h("div", {}, "Reference " + me.pending[0].ref + ". Your plan switches on as soon as it is confirmed."))) : null,
+      h("div", { class: "row", style: { justifyContent: "center", marginTop: "14px" } },
+        h("button", { class: "btn big", id: "trial-plans", onclick: () => go("plans") }, "🔓 See plans & buy"),
+        h("button", { class: "btn line", onclick: () => go("account") }, "My plan")));
   }
 
   // ---------- My plan ----------
@@ -350,7 +383,7 @@ const Account = (() => {
     root.append(h("div", { class: "card plan-card", id: "my-plan" },
       h("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } },
         h("div", {}, h("div", { class: "muted small" }, "Current plan"), h("div", { class: "plan-name" }, e.planName + (e.ai ? " + AI" : "")),
-          h("div", { class: "muted small" }, e.role === "tutor" ? "Tutor account" : exp ? (e.expired ? "Ended " : "Renews / ends ") + fmtDate(exp) : e.plan === "free" ? "Free forever" : "No end date")),
+          h("div", { class: "muted small" }, e.role === "tutor" ? "Tutor account" : exp ? (e.expired ? "Ended " : "Renews / ends ") + fmtDate(exp) : e.plan === "free" ? (e.trial ? (e.trial_expired ? "Free trial ended — choose a plan to keep revising" : `Free trial · ${e.trial_days_left} day${e.trial_days_left === 1 ? "" : "s"} left`) : "Free") : "No end date")),
         h("button", { class: "btn", id: "change-plan", onclick: () => go("plans") }, e.plan === "free" ? "🔓 Unlock subjects" : "Change / renew plan")),
       e.ai ? h("div", { class: "credits" }, h("div", { class: "bar" }, h("i", { style: { width: Math.round(100 * e.credits_left / Math.max(1, e.credits_total)) + "%" } })), h("div", { class: "small", id: "credits-left" }, e.credits_left + " of " + e.credits_total + " AI credits left this month · a question costs 1, photo marking costs 4 · resets on the 1st")) : null));
     if (me.pending && me.pending.length) root.append(h("div", { class: "banner info" }, h("div", {}, h("b", {}, "Waiting for confirmation"), h("div", {}, me.pending.map((p) => p.ref + " · " + pkr(p.amount_pkr)).join(" · ")))));
@@ -385,6 +418,7 @@ const Account = (() => {
     const cat = await apiJson("catalog");
     await refresh();
     const e = me.ent;
+    if (e.trial_expired) root.append(h("div", { class: "banner warn acct-banner", id: "trial-ended-plans" }, h("div", {}, h("b", {}, "⏳ Your 14-day free trial has ended"), h("div", {}, "Your 14-day free trial has ended. Choose a plan to keep revising."))));
     root.append(h("h1", {}, "🔓 Plans"), h("p", { class: "sub" }, "Monthly plans. Pay by JazzCash or bank transfer — your plan switches on when the payment is confirmed. Upgrading only costs the difference."));
     const st = { plan: e.active && e.storedPlan !== "tutor" ? e.storedPlan : "s1", ai: e.active ? !!e.storedAi : false, subjects: new Set(e.active ? (e.chosenSubjects || []).filter((x) => x !== "*") : []) };
     if (Account._pre) { st.subjects.add(Account._pre); Account._pre = null; }
