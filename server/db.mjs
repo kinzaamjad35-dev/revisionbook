@@ -31,7 +31,10 @@ async function open() {
   }
   const schema = readFileSync(path.join(here, 'schema.sql'), 'utf8');
   if (kind === 'pglite') await q.exec(schema);
-  else for (const stmt of schema.split(/;\s*\n/).map(s => s.replace(/--.*$/gm, '').trim()).filter(Boolean)) await q(stmt);
+  if (kind !== 'pglite') for (const stmt of schema.split(/;\s*\n/).map(s => s.replace(/--.*$/gm, '').trim()).filter(Boolean)) await q(stmt);
+  // migrations for existing databases (schema.sql only creates missing tables)
+  if (kind === 'pglite') await q.exec('alter table kms.unlock_codes add column if not exists days int;');
+  else await q('alter table kms.unlock_codes add column if not exists days int');
   if (kind === 'pglite' && persistOn()) { const loaded = await syncIn(q, true); dirty = false; if (!loaded) { await seed(q); await flush(q); } }
   else await seed(q);
   dirty = false;

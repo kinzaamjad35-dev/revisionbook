@@ -87,14 +87,15 @@ async function redeem(ident, body, req) {
   if (!upd.length) throw new HttpError(409, 'USED', 'This code has already been used.');
   let kind = 'new';
   if (c.payment_id) { const p = await one('select kind from kms.payments where id=$1', [c.payment_id]); if (p) kind = p.kind; }
-  await grant(u.id, { plan: c.plan, subjects: parseJ(c.subjects, []), ai: c.ai, role: c.role, months: c.months, kind });
+  await grant(u.id, { plan: c.plan, subjects: parseJ(c.subjects, []), ai: c.ai, role: c.role, months: c.months, days: c.days, kind });
   return { ok: true, message: 'Unlocked! 🎉', ent: await effective(ident) };
 }
 
-async function makeCode(admin, { plan, subjects: subs, ai, role = 'student', months = 1, payment_id = null }) {
+async function makeCode(admin, { plan, subjects: subs, ai, role = 'student', months = 1, days = null, payment_id = null }) {
+  const dd = days && Number(days) > 0 ? Math.floor(Number(days)) : null;
   const code = randomCode(10);
-  await q('insert into kms.unlock_codes(code_hash,hint,plan,subjects,ai,role,months,payment_id,created_by) values($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9)',
-    [sha256('unlock|' + normCode(code)), code.slice(-2), plan, JSON.stringify(subs || []), !!ai, role, months, payment_id, admin.email]);
+  await q('insert into kms.unlock_codes(code_hash,hint,plan,subjects,ai,role,months,days,payment_id,created_by) values($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10)',
+    [sha256('unlock|' + normCode(code)), code.slice(-2), plan, JSON.stringify(subs || []), !!ai, role, dd ? 0 : months, dd, payment_id, admin.email]);
   return code; // shown once to the admin; only the hash is stored
 }
 
@@ -106,7 +107,7 @@ async function adminOverview() {
      left join (select user_id,sum(credits) credits,sum(cost_usd) usd from kms.ai_usage where month=$1 group by user_id) a on a.user_id=u.id
      order by u.created_at desc`, [month]);
   const payments = await q(`select p.*, u.email from kms.payments p join kms.users u on u.id=p.user_id order by (p.status='pending') desc, p.id desc limit 200`);
-  const codes = await q('select id,hint,plan,subjects,ai,role,months,payment_id,created_by,created_at,redeemed_by,redeemed_at,status from kms.unlock_codes order by id desc limit 200');
+  const codes = await q('select id,hint,plan,subjects,ai,role,months,days,payment_id,created_by,created_at,redeemed_by,redeemed_at,status from kms.unlock_codes order by id desc limit 200');
   const rate = Number(st.usd_to_pkr || 280), now = Date.now();
   const byPlan = {};
   for (const p of pl) byPlan[p.id] = { plan: p.id, name: p.name, active_users: 0, ai_users: 0, revenue_pkr: 0, ai_revenue_pkr: 0, ai_cost_pkr: 0, paid_pkr_month: 0 };
@@ -252,7 +253,7 @@ async function route(req, res) {
       }
       if (p === '/api/admin/codes' && m === 'POST') {
         if (!(await one('select 1 from kms.plans where id=$1', [b.plan]))) throw new HttpError(400, 'PLAN', 'Unknown plan');
-        return json(res, 200, { ok: true, code: await makeCode(admin, { plan: b.plan, subjects: b.subjects || (b.plan === 'all' || b.plan === 'tutor' ? ['*'] : ['maths']), ai: !!b.ai, role: b.role === 'tutor' ? 'tutor' : 'student', months: b.months == null ? 1 : Number(b.months) }) });
+        return json(res, 200, { ok: true, code: await makeCode(admin, { plan: b.plan, subjects: b.subjects || (b.plan === 'all' || b.plan === 'tutor' ? ['*'] : ['maths']), ai: !!b.ai, role: b.role === 'tutor' ? 'tutor' : 'student', months: b.months == null ? 1 : Number(b.months), ...(b.days && Number(b.days) > 0 ? { days: Number(b.days), months: 0 } : {}) }) });
       }
       if (p === '/api/admin/demo-reset' && m === 'POST') {
         if (authMode() !== 'demo' || process.env.DATABASE_URL) throw new HttpError(404, 'NOT_FOUND', 'Not found');

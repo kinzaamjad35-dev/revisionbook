@@ -105,6 +105,28 @@ try {
   const m2 = (await call('/api/me', { token: T2 })).j;
   ok(m2.ent.trial_days_left === 1 && !m2.ent.trial_expired, 'day 13: 1 day left, still open');
   ok((await call('/api/content/original_questions.json', { token: T2 })).status === 200, 'day 13: content works');
+  // (5) 14-day unlock code: All subjects + AI
+  const mk = await call('/api/admin/codes', { token: AT, body: { plan: 'all', ai: true, days: 14 } });
+  ok(mk.status === 200 && mk.j.code, 'admin makes a 14-day All subjects + AI code');
+  const row = (await q('select * from kms.unlock_codes order by id desc limit 1'))[0];
+  ok(Number(row.days) === 14 && Number(row.months) === 0 && row.plan === 'all' && row.ai === true, 'code row: days=14, months=0, all, AI');
+  const e5 = 'trial-code-' + rnd + '@demo.test';
+  const T5 = await signup(e5);
+  await q("update kms.users set created_at = now() - interval '20 days' where email=$1", [e5]);
+  ok((await call('/api/me', { token: T5 })).j.ent.trial_expired, '20-day-old free account: trial ended');
+  const t0 = Date.now();
+  const rd5 = await call('/api/redeem', { token: T5, body: { code: mk.j.code } });
+  const ent5 = rd5.j && rd5.j.ent || {};
+  const expDays = ent5.expires_at ? (new Date(ent5.expires_at) - t0) / 86400e3 : NaN;
+  ok(rd5.status === 200 && ent5.plan === 'all' && ent5.ai === true && JSON.stringify(ent5.chosenSubjects) === '["*"]' && ent5.subjects.length > 1 && ent5.subjects.includes('maths'), 'redeem 14-day code: plan all, AI on, subjects [*] (all subjects unlocked)');
+  ok(Math.abs(expDays - 14) < 0.01, 'redeem 14-day code: expires ~14 days from now (' + expDays.toFixed(3) + ' days)');
+  ok(!ent5.trial_expired && (await call('/api/content/original_questions.json', { token: T5 })).status === 200, 'redeemed 14-day code: trial lock lifted, content works');
+  ok((await call('/api/redeem', { token: T, body: { code: mk.j.code } })).status === 409, '14-day code is single-use');
+  const mo = await call('/api/admin/codes', { token: AT, body: { plan: 'all', ai: false, months: 2 } });
+  const row2 = (await q('select * from kms.unlock_codes order by id desc limit 1'))[0];
+  ok(mo.status === 200 && row2.days == null && Number(row2.months) === 2, 'months code unchanged: days null, months=2');
+  const ov5 = (await call('/api/admin/overview', { token: AT })).j;
+  ok(ov5.codes.some(c => Number(c.days) === 14), 'admin overview lists days');
 } catch (e) { fail++; console.log('FAIL exception', e && e.stack || e); }
 console.log(pass + ' passed, ' + fail + ' failed');
 srv.close(); process.exit(fail ? 1 : 0);

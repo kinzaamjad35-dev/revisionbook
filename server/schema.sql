@@ -77,6 +77,7 @@ create table if not exists kms.unlock_codes (
   ai boolean not null default false,
   role text not null default 'student',
   months int not null default 1,
+  days int,                            -- optional day-based duration (e.g. 14); used instead of months when > 0
   payment_id int,
   created_by text,
   created_at timestamptz not null default now(),

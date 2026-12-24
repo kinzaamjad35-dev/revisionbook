@@ -96,13 +96,15 @@ export async function quote(user, { plan, ai, subjects: subs = [] }) {
 }
 
 // Grant a plan (payment confirmed or unlock code redeemed).
-export async function grant(userId, { plan, subjects: subs, ai, role = 'student', months = 1, kind = 'new' }) {
+export async function grant(userId, { plan, subjects: subs, ai, role = 'student', months = 1, days = null, kind = 'new' }) {
   const e = await one('select * from kms.entitlements where user_id=$1', [userId]);
   const now = new Date();
   let expires;
   const curActive = e && e.expires_at && new Date(e.expires_at) > now;
+  const d = days && Number(days) > 0 ? Number(days) : 0;
   if (kind === 'upgrade' && curActive) expires = new Date(e.expires_at);
-  else if (kind === 'renew' && curActive) expires = addMonths(e.expires_at, months);
+  else if (kind === 'renew' && curActive) expires = d ? new Date(new Date(e.expires_at).getTime() + d * 86400e3) : addMonths(e.expires_at, months);
+  else if (d) expires = new Date(now.getTime() + d * 86400e3);
   else expires = months ? addMonths(now, months) : null;
   await q(`insert into kms.entitlements(user_id,plan,subjects,ai,role,expires_at,updated_at) values($1,$2,$3::jsonb,$4,$5,$6,now())
            on conflict (user_id) do update set plan=excluded.plan, subjects=excluded.subjects, ai=excluded.ai, role=excluded.role, expires_at=excluded.expires_at, updated_at=now()`,
