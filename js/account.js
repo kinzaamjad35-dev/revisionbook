@@ -163,7 +163,7 @@ const Account = (() => {
       h("div", { class: "gate-brand" }, BRAND.name),
       cfg && cfg.demo ? h("div", { class: "demo-pill" }, "PREVIEW · demo accounts, data may reset") : null,
       h("h1", {}, "Sign in to start"),
-      h("p", { class: "sub" }, "Free: Maths sample questions and a full mock set. Unlock more subjects and AI help with a monthly plan."),
+      h("p", { class: "sub" }, "14-day free trial · All subjects & AI included. After 14 days, choose a monthly plan to keep revising."),
       google,
       h("div", { class: "or" }, "or"),
       form, h("div", { class: "row gate-links" }, switchBtn, forgot), msg,
@@ -203,7 +203,7 @@ const Account = (() => {
     if (e.trial_expired && !["plans", "account"].includes(id))
       add(h("div", { class: "banner warn acct-banner", id: "trial-banner" }, h("div", {}, h("b", {}, "⏳ Your 14-day free trial has ended"), h("div", {}, "Choose a plan to keep revising.")), h("button", { class: "btn", onclick: () => go("plans") }, "See plans")));
     else if (e.trial && !e.trial_expired && ["home", "papers", "originals", "practice", "account", "study"].includes(id))
-      add(h("div", { class: "banner info acct-banner", id: "trial-banner" }, h("div", {}, h("b", {}, `Free trial · ${e.trial_days_left} day${e.trial_days_left === 1 ? "" : "s"} left`), h("div", {}, "You're on the free trial (Maths sample). Choose a plan before it ends to keep revising.")), h("button", { class: "btn line", onclick: () => go("plans") }, "See plans")));
+      add(h("div", { class: "banner info acct-banner", id: "trial-banner" }, h("div", {}, h("b", {}, `Free trial · ${e.trial_days_left} day${e.trial_days_left === 1 ? "" : "s"} left`), h("div", {}, "14-day free trial · All subjects & AI included. Choose a plan before it ends to keep revising.")), h("button", { class: "btn line", onclick: () => go("plans") }, "See plans")));
     if (!e.trial_expired && freeMaths() && ["home", "papers", "originals", "practice"].includes(id))
       add(h("div", { class: "banner info acct-banner", id: "free-banner" }, h("div", {}, h("b", {}, "Free sample"), h("div", {}, "You're seeing a few questions per topic and one full mock set. Unlock Maths for every question and all 27 mock sets.")), h("button", { class: "btn", onclick: () => go("plans") }, "🔓 Unlock Maths")));
     if (me.renew) add(h("div", { class: "banner warn acct-banner", id: "renew-banner" }, h("div", {}, h("b", {}, me.renew.expired ? "Your plan has ended" : `Your plan ends in ${me.renew.days} day${me.renew.days === 1 ? "" : "s"}`), h("div", {}, me.renew.expired ? "Renew to get your subjects and AI back." : "Renew now so nothing gets locked.")), h("button", { class: "btn", onclick: () => go("plans") }, "Renew")));

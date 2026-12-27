@@ -57,23 +57,27 @@ try {
   const T = (await call('/api/auth/login', { body: { email, password: pw } })).j.token;
   ok(!!T, 'log in');
   let me = (await call('/api/me', { token: T })).j;
-  ok(me.ent.plan === 'free' && me.ent.role === 'student' && !me.ent.ai, 'new account is on Free, student, no AI');
-  // free tier content
+  ok(me.ent.plan === 'free' && me.ent.role === 'student' && me.ent.trial === true && !me.ent.trial_expired, 'new account is on the 14-day free trial, student');
+  // active free trial: everything unlocked (all subjects, full question bank, all mock sets, AI with 200 credits)
   const oq = (await call('/api/content/original_questions.json', { token: T })).j;
   const op = (await call('/api/content/original_papers.json', { token: T })).j;
   const fullN = JSON.parse(readFileSync('data/original_questions.json', 'utf8')).length;
-  ok(oq.length > 50 && oq.length < fullN / 3, `free tier gets a sample (${oq.length} of ${fullN} questions)`);
-  ok(op.papers.filter(p => !p.locked).length === 6 && op.papers.filter(p => p.locked).length > 100, 'free tier: 1 mock set open, the rest locked');
+  ok(me.ent.ai === true && me.ent.credits_total === 200 && me.ent.subjects.length > 1 && me.ent.subjects.includes('maths'), `free trial: all ${me.ent.subjects.length} subjects + AI, 200 credits`);
+  ok(oq.length === fullN, `free trial gets the full question bank (${oq.length} of ${fullN} questions)`);
+  ok(op.papers.filter(p => p.locked).length === 0 && op.papers.length > 100, 'free trial: every mock set open, none locked');
   ok((await call('/api/content/questions.json', { token: T })).status === 403, 'student cannot load AQA questions.json');
   ok((await call('/api/content/papers.json', { token: T })).status === 403, 'student cannot load AQA papers.json');
   ok((await call('/api/file?path=pdfs/anything.pdf&t=' + encodeURIComponent(me.fileToken))).status === 403, 'student cannot open AQA PDFs');
-  const lockedPaper = op.papers.find(p => p.locked);
-  const lk = await call('/api/file-url?path=' + encodeURIComponent(lockedPaper.files.QP), { token: T });
-  ok(lk.status === 402 && lk.j.code === 'LOCKED', 'locked mock paper → 402 LOCKED (Unlock)');
+  const lastPaper = op.papers[op.papers.length - 1];
+  const lk = await call('/api/file-url?path=' + encodeURIComponent(lastPaper.files.QP), { token: T });
+  ok(lk.status === 200 && lk.j.url, 'free trial: any mock paper (incl. later sets) opens');
   const freePaper = op.papers.find(p => !p.locked);
   const fr = await call('/api/file?path=' + encodeURIComponent(freePaper.files.QP) + '&t=' + encodeURIComponent(me.fileToken));
   ok(fr.status === 302, 'free mock paper opens (302 to storage)');
-  ok((await call('/api/ai', { token: T, body: { prompt: 'hi' } })).status === 402, 'AI refused on Free');
+  const bio = await call('/api/content/science/biology/original_questions.json', { token: T });
+  ok(bio.status === 200 && Array.isArray(bio.j) && bio.j.length > 0, 'free trial: other subjects (Biology) open');
+  const aiT = await call('/api/ai', { token: T, body: { prompt: 'hi' } });
+  ok(aiT.status === 200 && aiT.j.ok, 'free trial: AI allowed (' + aiT.status + ')');
   ok((await call('/api/admin/overview', { token: T })).status === 403, 'student cannot open admin');
   // pay: quote + submit
   const qt = (await call('/api/quote', { token: T, body: { plan: 's1', ai: true, subjects: ['maths'] } })).j;
@@ -95,18 +99,18 @@ try {
   ok(Math.abs(new Date(me.ent.expires_at) - Date.now() - 30.5 * 864e5) < 2 * 864e5, 'expires in about a month');
   const oq2 = (await call('/api/content/original_questions.json', { token: T })).j;
   ok(oq2.length === fullN, 'paid Maths gets every question');
-  ok((await call('/api/file-url?path=' + encodeURIComponent(lockedPaper.files.QP), { token: T })).status === 200, 'previously locked paper now opens');
+  ok((await call('/api/file-url?path=' + encodeURIComponent(lastPaper.files.QP), { token: T })).status === 200, 'later mock set paper opens on paid plan');
   ok((await call('/api/content/questions.json', { token: T })).status === 403, 'paid student still cannot load AQA');
   // AI credits
   const a1 = await call('/api/ai', { token: T, body: { prompt: 'Explain fractions' } });
-  ok(a1.status === 200 && a1.j.credits_left === 399, 'AI text call costs 1 credit');
+  ok(a1.status === 200 && a1.j.credits_left === 398, 'AI text call costs 1 credit (1 already used during the free trial)');
   const a2 = await call('/api/ai', { token: T, body: { prompt: 'Mark this', images: [{ mime: 'image/png', base64: 'iVBORw0KGgo=' }] } });
-  if (a2.status !== 200 || a2.j.credits_left !== 395) console.log('debug a2', a2.status, JSON.stringify(a2.j).slice(0,300));
-  ok(a2.status === 200 && a2.j.credits_left === 395 && a2.j.model.includes('flash') && !a2.j.model.includes('lite'), 'photo marking costs 4 credits and uses Flash');
+  if (a2.status !== 200 || a2.j.credits_left !== 394) console.log('debug a2', a2.status, JSON.stringify(a2.j).slice(0,300));
+  ok(a2.status === 200 && a2.j.credits_left === 394 && a2.j.model.includes('flash') && !a2.j.model.includes('lite'), 'photo marking costs 4 credits and uses Flash');
   ok(a1.j.model.includes('flash-lite'), 'everyday AI uses Flash-Lite');
   // credits run out
   const UID = me.user.id;
-  await call('/api/admin/users/' + encodeURIComponent(UID), { token: AT, body: { bonus_credits: -394 } });
+  await call('/api/admin/users/' + encodeURIComponent(UID), { token: AT, body: { bonus_credits: -393 } });   // 6 credits used so far (incl. 1 in the free trial)
   ok((await call('/api/ai', { token: T, body: { prompt: 'one more' } })).status === 200, 'last credit works');
   const a3 = await call('/api/ai', { token: T, body: { prompt: 'and another' } });
   if (a3.status !== 402) console.log('debug a3', a3.status, JSON.stringify(a3.j).slice(0,200));
@@ -120,7 +124,7 @@ try {
   ok((await call('/api/ai', { token: T, body: { prompt: 'after cap raised' } })).status === 200, 'AI back after cap raised (env cap still applies)');
   ov = (await call('/api/admin/overview', { token: AT })).j;
   const urow = ov.users.find(u => u.id === UID);
-  ok(urow.credits_used === 7 && urow.cost_usd > 0, `admin sees usage per student (7 credits, $${urow.cost_usd.toFixed(5)})`);
+  ok(urow.credits_used === 8 && urow.cost_usd > 0, `admin sees usage per student (8 credits, incl. 1 from the free trial, $${urow.cost_usd.toFixed(5)})`);
   const s1 = ov.byPlan.find(b => b.plan === 's1');
   ok(s1.ai_revenue_pkr >= 1000 && s1.revenue_pkr >= 2500 && s1.ai_cost_pkr > 0 && s1.ai_users >= 1, 'admin: revenue vs AI cost per plan');
   // upgrade = pay the difference
@@ -182,6 +186,8 @@ try {
   await call('/api/admin/users/' + encodeURIComponent(UID), { token: AT, body: { expires_at: new Date(Date.now() - 864e5).toISOString() } });
   me = (await call('/api/me', { token: T })).j;
   ok(me.ent.plan === 'free' && !me.ent.ai && me.renew.expired, 'expired plan falls back to Free and asks to renew');
+  const xq = (await call('/api/content/original_questions.json', { token: T })).j;
+  ok(me.ent.trial === false && Array.isArray(xq) && xq.length < fullN / 3 && !(await call('/api/me', { token: T })).j.ent.subjects.length, `ended paid plan: back to the Maths sample, no AI (${xq.length} of ${fullN})`);
   // admin endpoints never return plain codes or hashes
   ov = (await call('/api/admin/overview', { token: AT })).j;
   ok(!JSON.stringify(ov).includes(conf.code) && !JSON.stringify(ov).includes('code_hash') && !JSON.stringify(ov).includes('pw_hash'), 'admin overview has no codes, code hashes or password hashes');

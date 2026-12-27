@@ -16,7 +16,7 @@
   // tag: Free / Paid / AI. Targets are sidebar buttons (data-go) or selectors.
   const STEPS = [
     { title: "Welcome!", text: "Let's take a quick look around. Use Next, Back or Skip at any time.", tag: "Free", target: () => document.querySelector("#main h1") },
-    { title: "Maths papers and AQA-style papers", text: "Find real AQA past paper questions by topic, and try original AQA-style mock papers with hints and worked solutions.", tag: "Free", note: "Free: a Maths sample (a few questions per topic and one full mock set). Paid: every question.", targets: ["papers", "originals"] },
+    { title: "Maths papers and AQA-style papers", text: "Find real AQA past paper questions by topic, and try original AQA-style mock papers with hints and worked solutions.", tag: "Free", note: "Free trial: every question for 14 days. After that, choose a plan.", targets: ["papers", "originals"] },
     { title: "Other subjects", text: "Science, English, Computer Science and many more subjects each have their own original practice questions.", tag: "Paid", targets: () => [...document.querySelectorAll('#nav button[id^="nav-"]')].filter((b) => b.dataset.go !== "study").map((b) => b.dataset.go) },
     { title: "AI tools", text: "Explain a topic, solve a question step by step, make practice questions, turn notes into slides, and get teaching tips.", tag: "Paid", ai: true, note: "Needs a plan with AI. Each use takes AI credits.", targets: ["explain", "solve", "practice", "notes", "tips"] },
     { title: "Examiner reports", text: "See the mistakes examiners keep noticing, so you know what to practise before the exam.", tag: "Free", targets: ["insights"] },
@@ -114,7 +114,7 @@
   }
   async function renderHow(root, signedOut) {
     root.append(h("h1", {}, "How it works"));
-    const intro = h("p", { class: "sub" }, "Start free with a Maths sample. When you want more, choose a monthly plan. Here is what each one gives you.");
+    const intro = h("p", { class: "sub" }, "Start with a 14-day free trial · All subjects & AI included. After that, choose a monthly plan. Here is what each one gives you.");
     root.append(intro);
     const box = h("div", { id: "how-body" }, h("div", { class: "loading" }, h("span", { class: "spinner" }), "Loading plans…"));
     root.append(box);
@@ -130,7 +130,7 @@
       h("div", { class: "tour-tags" }, h("span", { class: "tour-tag free" }, "Free")),
       h("h2", {}, free ? free.name : "Free"),
       h("ul", { class: "how-list" },
-        h("li", {}, "A Maths sample: a few questions per topic and one full AQA-style mock set, with hints and worked solutions."),
+        h("li", {}, "14-day free trial: every subject, every question and mock paper, and AI help (with trial AI credits), so you can test the whole software."),
         h("li", {}, "Practice and hints, the Mistake Book, timed mocks and the daily warm-up in My study."),
         h("li", {}, "A small set of flashcards, examiner reports, planning tools and the calculator."))));
     // Paid comparison

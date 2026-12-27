@@ -42,6 +42,20 @@ try {
   const c1 = await call('/api/content/original_questions.json', { token: T });
   ok(c1.status === 200 && Array.isArray(c1.j) && c1.j.length > 0, 'new free account: content works');
   ok((await call('/api/study/heatmap?subject=maths', { token: T })).status === 200, 'new free account: study heatmap works');
+  const allN = (await q('select count(*)::int n from kms.subjects'))[0].n;
+  ok(me.ent.subjects.length === allN && me.ent.subjects.includes('biology'), `day 0 trial: all ${allN} subjects unlocked`);
+  ok(me.ent.ai === true && me.ent.credits_total === 200 && me.ent.credits_left === 200, 'day 0 trial: AI on, 200 credits');
+  ok(c1.j.length === JSON.parse((await import('node:fs')).readFileSync(new URL('../data/original_questions.json', import.meta.url), 'utf8')).length, 'day 0 trial: full Maths question bank (' + c1.j.length + ')');
+  const pp = (await call('/api/content/original_papers.json', { token: T })).j;
+  ok(pp.papers.every(p => !p.locked), 'day 0 trial: all mock sets open');
+  const bq = await call('/api/content/science/biology/original_questions.json', { token: T });
+  ok(bq.status === 200 && bq.j.length === JSON.parse((await import('node:fs')).readFileSync(new URL('../data/science/biology/original_questions.json', import.meta.url), 'utf8')).length, 'day 0 trial: full Biology bank');
+  const ai0 = await call('/api/ai', { token: T, body: { prompt: 'Explain this' } });
+  ok(ai0.status === 200 && ai0.j.ok && ai0.j.credits_left === 199, 'day 0 trial: AI allowed, spends trial credits (' + ai0.status + ', left ' + (ai0.j && ai0.j.credits_left) + ')');
+  const pl0 = (await call('/api/study/plan', { token: T, body: { hours_per_week: 4, subjects: ['maths', 'biology'] } })).j;
+  ok(pl0.ok && !pl0.plan.preview && pl0.plan.subjects.includes('biology'), 'day 0 trial: full study plan across subjects (not the 1-week preview)');
+  const fc0 = (await call('/api/study/flashcards?deck=maths-formulas', { token: T })).j;
+  ok(fc0.locked === 0, 'day 0 trial: full flashcard deck');
 
   // (2) backdate 15 days
   await q("update kms.users set created_at = now() - interval '15 days' where email=$1", [email]);
@@ -56,6 +70,9 @@ try {
   const ft = await call('/api/file?path=' + encodeURIComponent('original/pdfs/none.pdf') + '&t=' + encodeURIComponent(me.fileToken));
   ok(ft.status === 402, 'expired trial blocked: file via file token (' + ft.status + ')');
   ok((await call('/api/study/attempt', { token: T, body: { subject: 'maths', question_id: c1.j[0].id, correct: true } })).j.code === 'TRIAL_EXPIRED', 'expired trial blocked: study attempt');
+  ok((await call('/api/ai', { token: T, body: { prompt: 'Explain this' } })).j.code === 'TRIAL_EXPIRED', 'expired trial blocked: AI');
+  ok((await call('/api/content/science/biology/original_questions.json', { token: T })).j.code === 'TRIAL_EXPIRED', 'expired trial blocked: other subject content');
+  ok((await call('/api/study/plan', { token: T, body: { hours_per_week: 4 } })).j.code === 'TRIAL_EXPIRED', 'expired trial blocked: study plan');
   ok((await call('/api/catalog')).status === 200, 'expired trial: catalog (plans list) works');
   ok((await call('/api/payments', { token: T })).status === 200, 'expired trial: GET /api/payments works');
   ok((await call('/api/quote', { token: T, body: { plan: 's1', ai: false, subjects: ['maths'] } })).status === 200, 'expired trial: quote works');
@@ -105,6 +122,9 @@ try {
   const m2 = (await call('/api/me', { token: T2 })).j;
   ok(m2.ent.trial_days_left === 1 && !m2.ent.trial_expired, 'day 13: 1 day left, still open');
   ok((await call('/api/content/original_questions.json', { token: T2 })).status === 200, 'day 13: content works');
+  ok(m2.ent.subjects.length > 1 && m2.ent.ai === true && m2.ent.credits_total === 200, 'day 13: all subjects + AI, 200 credits');
+  ok((await call('/api/content/original_papers.json', { token: T2 })).j.papers.every(p => !p.locked), 'day 13: all mock sets open');
+  ok((await call('/api/ai', { token: T2, body: { prompt: 'Explain this' } })).status === 200, 'day 13: AI allowed');
   // (5) 14-day unlock code: All subjects + AI
   const mk = await call('/api/admin/codes', { token: AT, body: { plan: 'all', ai: true, days: 14 } });
   ok(mk.status === 200 && mk.j.code, 'admin makes a 14-day All subjects + AI code');

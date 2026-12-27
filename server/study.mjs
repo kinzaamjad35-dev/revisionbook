@@ -99,7 +99,7 @@ export async function addMistake(ident, b) {
     await q("update kms.mistakes set status='open', box=1, next_review=now()+interval '1 day', reason=case when $2 then reason else $3 end, note=case when $4='' then note else $4 end, times=times+1 where id=$1", [ex.id, !!b.auto, reason, note]);
     return { ok: true, id: ex.id, again: true };
   }
-  if (ent.plan === 'free' && ent.role !== 'tutor') {
+  if (ent.plan === 'free' && ent.role !== 'tutor' && !(ent.trial && !ent.trial_expired)) {
     const n = await one("select count(*)::int n from kms.mistakes where user_id=$1 and status='open'", [u.id]);
     if (n.n >= FREE_MISTAKES) throw new HttpError(402, 'LIMIT', `The free Mistake Book holds ${FREE_MISTAKES} open mistakes. Fix some, or unlock a plan for an unlimited book.`);
   }
@@ -163,7 +163,7 @@ const WEIGHT = { red: 3, amber: 2, grey: 2, green: 1 };
 async function makePlan(ident, b) {
   const t = await target(ident, b.student);
   const ent = t.self ? await effective(ident) : await entOf(t.uid);
-  const free = ent.plan === 'free' && ent.role !== 'tutor';
+  const free = ent.plan === 'free' && ent.role !== 'tutor' && !(ent.trial && !ent.trial_expired);
   let subs = [...new Set((b.subjects && b.subjects.length ? b.subjects : (free ? ['maths'] : ent.subjects)).map(String))];
   if (free) subs = subs.filter((s) => s === 'maths');
   else subs = subs.filter((s) => (ent.subjects || []).includes(s));

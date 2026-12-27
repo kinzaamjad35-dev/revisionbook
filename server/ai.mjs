@@ -101,7 +101,7 @@ export async function aiCall(ident, body) {
   if (spent + worst > cap) throw new HttpError(503, 'CAP', 'AI is paused for everyone until next month (monthly AI budget reached).');
   // 2) this student's AI cost may never pass a share of what they paid for AI
   const planRow = await one('select * from kms.plans where id=$1', [ent.plan]);
-  if (planRow && planRow.id !== 'tutor') {
+  if (planRow && planRow.id !== 'tutor' && planRow.id !== 'free') {   // trial accounts are limited by their 200 credits + the global cap
     const aiRevenueUsd = (planRow.ai_price_pkr - planRow.price_pkr) * (ent.group_discount ? (100 - Number(st.group_discount_pct || 0)) / 100 : 1) / Number(st.usd_to_pkr || 280);
     const ceiling = aiRevenueUsd * Number(st.user_cost_ceiling_pct || 80) / 100;
     if ((ent.cost_usd_month || 0) + worst > ceiling) throw new HttpError(402, 'NO_CREDITS', 'You have reached this month’s AI limit for your plan. AI comes back on the 1st of next month.');

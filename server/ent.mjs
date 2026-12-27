@@ -4,8 +4,10 @@ import { monthKey, addMonths, HttpError } from './util.mjs';
 import { scienceReady } from './banks.mjs';
 import { adminEmails } from './auth.mjs';
 
-// Free trial: a free account can use the Maths sample for 14 days from sign-up, then it locks until a plan is bought.
+// Free trial: a new free account gets everything (all subjects, full question bank, AI with 200 credits) for 14 days from sign-up,
+// then it locks until a plan is bought.
 export const TRIAL_DAYS = 14;
+export const TRIAL_AI_CREDITS = 200;
 export const TRIAL_MSG = 'Your 14-day free trial has ended. Choose a plan to keep revising.';
 
 export async function settings() {
@@ -57,10 +59,16 @@ export async function effective(ident) {
     out.trial_ends_at = new Date(end).toISOString();
     out.trial_expired = now >= end;
     out.trial_days_left = out.trial_expired ? 0 : Math.min(TRIAL_DAYS, Math.ceil((end - now) / 864e5));
+    if (!out.trial_expired) {
+      // active 14-day trial: everything unlocked, so students can test the whole software
+      out.subjects = (await subjects()).map(s => s.id);
+      out.ai = true; out.aiMode = 'server';
+      out.planName = 'Free trial';
+    }
   }
-  if (ai) {
+  if (out.ai) {
     const used = await one('select coalesce(sum(credits),0)::int as c, coalesce(sum(cost_usd),0)::float as usd from kms.ai_usage where user_id=$1 and month=$2', [u.id, monthKey()]);
-    out.credits_total = (plan ? plan.ai_credits : 0) + (e.bonus_credits || 0);
+    out.credits_total = (out.trial ? TRIAL_AI_CREDITS : plan ? plan.ai_credits : 0) + (e.bonus_credits || 0);
     out.credits_used = used.c;
     out.credits_left = Math.max(0, out.credits_total - used.c);
     out.cost_usd_month = used.usd;
