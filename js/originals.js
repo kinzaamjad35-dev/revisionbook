@@ -29,7 +29,7 @@ function originalCard(q, opts = {}) {
   card.append(h('div', { class: 'qhead' },
     h('div', {}, h('span', { class: 'tag orig' }, '📝 Original'), ' ', h('b', {}, `Question ${q.n}`), ' · ', h('span', { class: 'muted' }, paperLabel(p)), ' ',
       h('span', { class: 'tag ' + (p ? p.tier[0] : '') }, p ? p.tier : ''), h('span', { class: 'tag' }, p && p.calculator === false ? 'non-calculator' : 'calculator'),
-      q.marks ? h('span', { class: 'tag y' }, q.marks + (q.marks === 1 ? ' mark' : ' marks')) : null, h('span', { class: 'tag g' }, 'Grade ' + q.grade_band),
+      q.marks ? h('span', { class: 'tag y' }, q.marks + (q.marks === 1 ? ' mark' : ' marks')) : null, h('span', { class: 'tag g', title: GRADE_TIP }, 'Grade ' + q.grade_band),
       opts.extra ? h('span', { class: 'tag H' }, opts.extra) : null),
     h('div', { class: 'qbtns' },
       h('button', { class: 'btn ghost sm', onclick: () => toggle('hint') }, '💡 Hint'),
@@ -95,7 +95,7 @@ SCREENS.originals = (root) => {
   } else {
     const pick = unitPicker({ value: st.q });
     const tierS = h('select', {}, [['B', 'Both tiers'], ['F', 'Foundation'], ['H', 'Higher']].map(([v, l]) => h('option', { value: v, selected: st.tier === v }, l)));
-    const bandS = h('select', {}, [['any', 'Any grade']].concat(BAND_ORDER.map(b => [b, 'Grade ' + b])).map(([v, l]) => h('option', { value: v, selected: st.band === v }, l)));
+    const bandS = h('select', {}, [['any', 'Any difficulty']].concat(BAND_ORDER.map(b => [b, gradeDiffLabel(b)])).map(([v, l]) => h('option', { value: v, selected: st.band === v }, l)));
     const out = h('div', {});
     const run = () => {
       Object.assign(st, { q: pick.get(), tier: tierS.value, band: bandS.value }); out.innerHTML = '';
@@ -104,13 +104,13 @@ SCREENS.originals = (root) => {
       const qs = S.originalQuestions.filter(q => (q.units || []).some(u => ids.has(u)) && (st.tier === 'B' || q.tier[0] === st.tier) && (st.band === 'any' || q.grade_band === st.band))
         .sort((a, b) => BAND_ORDER.indexOf(a.grade_band) - BAND_ORDER.indexOf(b.grade_band) || a.set - b.set || a.n - b.n);
       out.append(h('div', { class: 'card' }, h('b', {}, 'Topics: '), units.map(u => h('span', { class: 'tag ' + (u.tier === 'H' ? 'H' : 'F') }, u.title)), h('div', { style: { marginTop: '6px' } }, h('b', {}, qs.length), ' original questions, easiest first.'),
-        h('div', { class: 'chips', style: { marginTop: '6px' } }, BAND_ORDER.map(b => { const n = qs.filter(q => q.grade_band === b).length; return n ? h('span', { class: 'tag g' }, `Grade ${b}: ${n}`) : null; }))));
+        h('div', { class: 'chips', style: { marginTop: '6px' } }, BAND_ORDER.map(b => { const n = qs.filter(q => q.grade_band === b).length; return n ? h('span', { class: 'tag g', title: GRADE_TIP }, `Grade ${b}: ${n}`) : null; }))));
       const list = h('div', {}); out.append(list); let shown = 0; const more = h('button', { class: 'btn line', onclick: () => page() }, 'Show more');
       function page() { const end = shown + 15; for (; shown < Math.min(end, qs.length); shown++) list.append(originalCard(qs[shown])); more.classList.toggle('hidden', shown >= qs.length); }
       page(); out.append(more);
     };
     pick.input.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
-    view.append(h('div', { class: 'card' }, h('div', { class: 'row' }, field('Topic', pick.el), h('button', { class: 'btn big', onclick: run }, '🔎 Search')), h('div', { class: 'row', style: { marginTop: '12px' } }, field('Tier', tierS), field('Grade', bandS))), out);
+    view.append(h('div', { class: 'card' }, h('div', { class: 'row' }, field('Topic', pick.el), h('button', { class: 'btn big', onclick: run }, '🔎 Search')), h('div', { class: 'row', style: { marginTop: '12px' } }, field('Tier', tierS), field('Difficulty (GCSE grade)', bandS))), out);
     if (st.q) run();
   }
   root.append(h('div', { id: 'ws-bar', class: 'banner hidden', style: { position: 'sticky', bottom: '0', marginTop: '10px' } }, h('div', {}, h('b', {}, 'Worksheet: '), h('span', { id: 'ws-count' }, '0'), ' questions'), h('div', { class: 'row' }, h('button', { class: 'btn line', onclick: exportWorksheet }, '⬇️ Save worksheet as PDF'), h('button', { class: 'btn line', onclick: () => { WS.items = []; updateWS(); go('originals'); } }, 'Clear'))));

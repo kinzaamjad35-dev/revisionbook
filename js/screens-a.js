@@ -111,7 +111,7 @@ SCREENS.papers = (root) => {
   const toS = h("select", {}, [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026].map((y) => h("option", { value: y, selected: st.to === y }, y)));
   const extrasC = h("input", { type: "checkbox", checked: st.extras });
   const sourceS = h("select", {}, [["all", "All questions"], ["original", "📝 Original bank only"], ["aqa", "AQA past papers only"]].map(([v, l]) => h("option", { value: v, selected: st.source === v }, l)));
-  const bandS = h("select", {}, [["any", "Any grade"], ["1–2", "Grades 1–2"], ["3", "Grade 3"], ["4–5", "Grades 4–5"], ["6–7", "Grades 6–7"], ["8–9", "Grades 8–9"]].map(([v, l]) => h("option", { value: v, selected: st.band === v }, l)));
+  const bandS = h("select", {}, [["any", "Any difficulty"], ["1–2", gradeDiffLabel("1–2")], ["3", gradeDiffLabel("3")], ["4–5", gradeDiffLabel("4–5")], ["6–7", gradeDiffLabel("6–7")], ["8–9", gradeDiffLabel("8–9")]].map(([v, l]) => h("option", { value: v, selected: st.band === v }, l)));
   const out = h("div", {});
   const run = () => {
     Object.assign(st, { q: pick.get(), tier: tierS.value, paper: paperS.value, from: +fromS.value, to: +toS.value, extras: extrasC.checked, source: student ? "original" : sourceS.value, band: bandS.value });
@@ -200,7 +200,7 @@ SCREENS.papers = (root) => {
     "div",
     { class: "card" },
     h("div", { class: "row" }, field("Topic", pick.el), h("button", { class: "btn big", onclick: run }, "🔎 Search")),
-    h("div", { class: "row", style: { marginTop: "12px" } }, field("Tier", tierS), field("Paper", paperS), student ? null : field("Source", sourceS), field("Grade (originals)", bandS), student ? null : field("From year", fromS), student ? null : field("To year", toS), h("label", { class: "row", style: { gap: "6px", alignItems: "center", paddingBottom: "10px" } }, extrasC, "Include extra practice (other tier / related topics)"))
+    h("div", { class: "row", style: { marginTop: "12px" } }, field("Tier", tierS), field("Paper", paperS), student ? null : field("Source", sourceS), field("Difficulty (GCSE grade)", bandS), student ? null : field("From year", fromS), student ? null : field("To year", toS), h("label", { class: "row", style: { gap: "6px", alignItems: "center", paddingBottom: "10px" } }, extrasC, "Include extra practice (other tier / related topics)"))
   ), out);
   const browseView = h("div", { class: "hidden" });
   tabs.append(

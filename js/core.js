@@ -339,3 +339,8 @@ body{display:block;overflow:visible;background:#fff;padding:24px;font-size:13px}
   const f = await api.pdfFromHtml({ html, defaultName: name, landscape });
   if (f) toast("Saved: " + f, "ok");
 }
+
+// GCSE 1–9 grade bands = question difficulty (exam target grade), not school years.
+const GRADE_DIFF = { "1–2": "Easiest (E–G)", "3": "Basic (D)", "4–5": "Medium (Pass / C)", "6–7": "Hard (B–A)", "8–9": "Hardest (A*)", "1–9": "All levels" };
+const GRADE_TIP = "GCSE target grade (difficulty): 9 is hardest (A*), 4–5 is a pass (C), 1–3 is Foundation. Exam grades, not school years.";
+function gradeDiffLabel(b) { return "Grade " + b + (GRADE_DIFF[b] ? " · " + GRADE_DIFF[b] : ""); }
