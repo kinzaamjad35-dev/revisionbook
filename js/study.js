@@ -55,7 +55,7 @@ const Study = (() => {
     box.append(h("p", { class: "muted" }, "🟥 " + s.red + " to fix · 🟧 " + s.amber + " getting there · 🟩 " + s.green + " secure · ⬜ " + s.grey + " not tried yet"));
     box.append(h("div", { class: "heat-grid", id: "heatmap" }, hm.topics.map((t) => h("button", {
       class: "heat-cell rag-" + t.rag, "data-topic": t.topic, title: t.name + (t.pct == null ? " — not tried" : " — " + t.pct + "% over " + t.attempts + " attempts"),
-      style: { background: RAGC[t.rag] }, onclick: () => { if (st.student) return; st.tab = "practice"; st.topic = t.topic; render(); },
+      style: { background: RAGC[t.rag] }, onclick: () => { if (st.student) return; st.tab = "practice"; st.topic = t.topic; st.q = null; st.hintLevel = 0; render(); },
     }, h("b", {}, t.name), h("span", {}, t.pct == null ? "—" : t.pct + "%"), t.open_mistakes ? h("small", {}, "📕 " + t.open_mistakes) : null))));
   }
 
@@ -67,8 +67,10 @@ const Study = (() => {
     const weak = hm.topics.filter((t) => t.questions).sort((a, b) => rank[a.rag] - rank[b.rag])[0];
     const topic = st.topic || (weak && weak.topic);
     const pool = all.filter((x) => ((x.units || [])[0] || "other") === topic);
-    const x = (st.q && all.find((y) => y.id === st.q)) || pool[Math.floor(Math.random() * pool.length)] || all[0];
-    if (!x) return box.append(h("p", {}, "No questions available yet."));
+    const inTopic = (y) => !topic || ((y.units || [])[0] || "other") === topic;
+    const cur = st.q && all.find((y) => y.id === st.q && inTopic(y));
+    const x = cur || pool[Math.floor(Math.random() * pool.length)] || (topic ? null : all[0]);
+    if (!x) return box.append(h("p", {}, "No questions for this topic yet. Pick another topic on the heatmap."));
     st.q = x.id;
     const ladder = h("div", { class: "hint-ladder", id: "hint-ladder" });
     const showHints = async (lvl) => {
