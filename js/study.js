@@ -66,8 +66,9 @@ const Study = (() => {
     const rank = { red: 0, grey: 1, amber: 2, green: 3 };
     const weak = hm.topics.filter((t) => t.questions).sort((a, b) => rank[a.rag] - rank[b.rag])[0];
     const topic = st.topic || (weak && weak.topic);
-    const pool = all.filter((x) => ((x.units || [])[0] || "other") === topic);
-    const inTopic = (y) => !topic || ((y.units || [])[0] || "other") === topic;
+    const topicKey = (x) => { const u = (x.units || [])[0]; const split = { "G-angles": ["polygons", "parallel-lines", "triangles", "angle-facts", "circle-properties"], "S-cumfreq": ["cumulative-frequency", "box-plots", "histograms"], "S-averages": ["averages", "sampling"], "G-shapes": ["plans-elevations", "shape-properties"], "G-construct": ["constructions", "loci"] }; const s0 = x.subtopics && x.subtopics[0]; return u && s0 && (split[u] || []).includes(s0) ? u + "/" + s0 : (u && s0 && split[u] ? u + "/" + split[u][split[u].length - 1] : (u || "other")); };
+    const pool = all.filter((x) => topicKey(x) === topic);
+    const inTopic = (y) => !topic || topicKey(y) === topic;
     const cur = st.q && all.find((y) => y.id === st.q && inTopic(y));
     const x = cur || pool[Math.floor(Math.random() * pool.length)] || (topic ? null : all[0]);
     if (!x) return box.append(h("p", {}, "No questions for this topic yet. Pick another topic on the heatmap."));

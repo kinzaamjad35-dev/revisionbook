@@ -144,10 +144,90 @@ function findUnits(query) {
   const best = Math.max(0, ...Object.values(scores));
   return Object.entries(scores).filter(([k, v]) => v >= Math.max(3, best * 0.45)).sort((a, b) => b[1] - a[1]).map(([k]) => S.unitById[k]).slice(0, 4);
 }
+
+// Sub-topics of combined topics (e.g. Polygons inside "Angles: lines, parallel lines & polygons").
+// Questions carry subtopics: [ids] and subtopic_names. Searching a sub-topic returns only those questions.
+const SUBTOPICS = [
+  { id: "polygons", name: "Polygons", keys: ["polygon"] },
+  { id: "parallel-lines", name: "Parallel lines", keys: ["parallel line", "parallel lines"] },
+  { id: "angle-facts", name: "Basic angle facts", keys: ["basic angle", "angle facts"] },
+  { id: "triangles", name: "Triangles in angle problems", keys: ["triangle angles", "isosceles"] },
+  { id: "cumulative-frequency", name: "Cumulative frequency", keys: ["cumulative"] },
+  { id: "box-plots", name: "Box plots", keys: ["box plot", "boxplot"] },
+  { id: "histograms", name: "Histograms", keys: ["histogram"] },
+  { id: "sampling", name: "Sampling", keys: ["sampling", "stratified", "capture recapture", "capture-recapture"] },
+  { id: "plans-elevations", name: "Plans & elevations", keys: ["plans and elevations", "plan and elevation", "elevations", "plans &"] },
+  { id: "loci", name: "Loci", keys: ["loci", "locus"] },
+  { id: "constructions", name: "Constructions", keys: ["construction"] },
+];
+function findSubtopic(query) {
+  const q = normQ(query);
+  if (!q) return null;
+  // full combined-topic titles keep the whole topic
+  if ((S.units || []).some((u) => normQ(u.title) === q)) return null;
+  let best = null;
+  for (const s of SUBTOPICS) for (const k of s.keys) {
+    const kk = normQ(k);
+    if (kk && (q === kk || q.includes(kk) || (q.length > 3 && kk.startsWith(q)))) {
+      if (!best || kk.length > best.len) best = { id: s.id, name: s.name, len: kk.length };
+    }
+  }
+  return best;
+}
+function inSubtopic(q, sub) { return !!sub && (q.subtopics || []).includes(sub.id); }
+const SUB_RE = { "polygons": /polygon|pentagon|hexagon|heptagon|octagon|nonagon|decagon|dodecagon|interior angle|exterior angle|tessellat/i, "parallel-lines": /parallel/i, "angle-facts": /straight line|around a point|vertically opposite/i, "triangles": /triangle|isosceles/i, "cumulative-frequency": /cumulative/i, "box-plots": /box plot/i, "histograms": /histogram/i, "sampling": /stratified|sample|capture|marked/i, "plans-elevations": /plan|elevation/i, "loci": /loc(us|i)|tied|rope/i, "constructions": /construct|compasses/i };
+for (const s of SUBTOPICS) s.re = SUB_RE[s.id] || new RegExp(s.id, "i");
+// Within each difficulty band, take one question from each sub-type in turn so the first page is a mix.
+function interleaveSubtypes(list, bandOrder) {
+  const order = bandOrder || ["1–2", "3", "4–5", "6–7", "8–9"];
+  const out = [];
+  const bands = [...new Set(list.map((q) => q.grade_band))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  for (const b of bands) {
+    const groups = new Map();
+    for (const q of list.filter((x) => x.grade_band === b)) {
+      const k = (q.subtopics && q.subtopics[0]) || String(q.gen || "").replace(/^.*?\./, "").replace(/^v-/, "") || "other";
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(q);
+    }
+    const lists = [...groups.values()];
+    let more = true;
+    while (more) {
+      more = false;
+      for (const L of lists) if (L.length) { out.push(L.shift()); more = true; }
+    }
+  }
+  for (const q of list) if (!out.includes(q)) out.push(q);
+  return out;
+}
+
+const SUBTOPIC_GROUPS = [
+  { unit: "G-angles", ids: ["polygons", "parallel-lines", "angle-facts", "triangles"] },
+  { unit: "S-cumfreq", ids: ["cumulative-frequency", "box-plots", "histograms"] },
+  { unit: "S-averages", ids: ["averages", "sampling"] },
+  { unit: "G-shapes", ids: ["shape-properties", "plans-elevations"] },
+  { unit: "G-construct", ids: ["constructions", "loci"] },
+];
+const SUBTOPIC_BY_ID = Object.fromEntries(SUBTOPICS.map((s) => [s.id, s]));
+if (!SUBTOPIC_BY_ID.averages) { SUBTOPICS.push({ id: "averages", name: "Averages & spread", keys: ["averages"], re: /mean|median|mode|range|average/i }); SUBTOPIC_BY_ID.averages = SUBTOPICS[SUBTOPICS.length - 1]; }
+if (!SUBTOPIC_BY_ID["shape-properties"]) { SUBTOPICS.push({ id: "shape-properties", name: "Properties of 2D & 3D shapes", keys: ["shape properties"], re: /shape|quadrilateral|symmetry/i }); SUBTOPIC_BY_ID["shape-properties"] = SUBTOPICS[SUBTOPICS.length - 1]; }
+function subtopicChips(onPick) {
+  const box = h("div", { class: "subtopic-picks", style: { marginTop: "10px" } });
+  for (const g of SUBTOPIC_GROUPS) {
+    const u = S.unitById[g.unit];
+    const row = h("div", { class: "chips", style: { marginTop: "4px" } }, h("span", { class: "small muted", style: { marginRight: "6px" } }, (u ? u.title : g.unit) + ":"));
+    for (const id of g.ids) {
+      const s = SUBTOPIC_BY_ID[id];
+      if (!s) continue;
+      row.append(h("button", { class: "chip", type: "button", onclick: () => onPick(s) }, s.name));
+    }
+    box.append(row);
+  }
+  return box;
+}
 function unitPicker(opts = {}) {
   const id = "dl" + uid();
   const inp = h("input", { type: "search", list: id, placeholder: opts.placeholder || "Type a topic, e.g. quadratic graphs, circle theorems, A13…", class: "grow", style: { minWidth: "320px" }, value: opts.value || "" });
-  const dl = h("datalist", { id }, S.units.map((u) => h("option", { value: u.title })));
+  const dl = h("datalist", { id }, S.units.map((u) => h("option", { value: u.title })).concat(SUBTOPICS.map((s) => h("option", { value: s.name }))));
   return { el: h("div", { class: "grow", style: { display: "flex" } }, inp, dl), input: inp, get: () => inp.value.trim(), units: () => findUnits(inp.value) };
 }
 function tierSelect(v) {

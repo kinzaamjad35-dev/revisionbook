@@ -21,8 +21,13 @@ const subjectFile = (s) => {
   throw new HttpError(400, 'SUBJECT', 'Unknown subject.');
 };
 export const subjectOk = (s) => { subjectFile(s); return s; };
-export const topicOf = (x) => (x.units || [])[0] || x.topic || 'other';
-export const topicName = (x) => (x.unit_names && x.unit_names[0]) || topicOf(x);
+// Split sub-topics (e.g. Polygons) become their own heatmap tile when the question's main unit is the combined topic.
+const SPLIT = { 'G-angles': ['polygons', 'parallel-lines', 'triangles', 'angle-facts', 'circle-properties'], 'S-cumfreq': ['cumulative-frequency', 'box-plots', 'histograms'], 'S-averages': ['averages', 'sampling'], 'G-shapes': ['plans-elevations', 'shape-properties'], 'G-construct': ['constructions', 'loci'] };
+export const topicOf = (x) => { const u = (x.units || [])[0]; const s = x.subtopics && x.subtopics[0]; if (u && s && (SPLIT[u] || []).includes(s)) return u + '/' + s;
+  if (u && SPLIT[u] && s) return u + '/' + SPLIT[u][SPLIT[u].length - 1];
+  return u || x.topic || 'other'; };
+export const topicName = (x) => { const k = topicOf(x); if (k.includes('/') && x.subtopic_names && x.subtopic_names.length && k.endsWith('/' + x.subtopics[0])) return x.subtopic_names[0];
+  if (k.includes('/')) return ({ 'shape-properties': 'Properties of 2D & 3D shapes' })[k.split('/')[1]] || k; return (x.unit_names && x.unit_names[0]) || k; };
 export async function visible(subject, ent) { return content(subjectFile(subject), ent); }
 export async function question(subject, id, ent) {
   const x = (await visible(subject, ent)).find((y) => y.id === id);
@@ -71,9 +76,23 @@ async function heatmap(ident, { subject = 'maths', student } = {}) {
   const qs = await visible(subject, ent);
   const names = new Map(), totals = new Map();
   for (const x of qs) { const k = topicOf(x); names.set(k, topicName(x)); totals.set(k, (totals.get(k) || 0) + 1); }
-  const rows = await q('select topic, count(*)::int n, sum(marks)::int m, sum(max_marks)::int mx, count(distinct question_id)::int qd from kms.study_attempts where user_id=$1 and subject=$2 group by topic', [t.uid, subject]);
-  const hints = await q('select x.topic, count(*)::int n from kms.hint_uses x where x.user_id=$1 and x.subject=$2 group by x.topic', [t.uid, subject]);
-  const open = await q("select topic, count(*)::int n from kms.mistakes where user_id=$1 and subject=$2 and status='open' group by topic", [t.uid, subject]);
+  // Map history by question id to the question's current topic, so older attempts stored under a combined topic move to the new sub-topic tile.
+  const qtopic = new Map(qs.map((x) => [x.id, topicOf(x)]));
+  const regroup = (arr, attempt) => {
+    const m = new Map();
+    for (const r of arr) {
+      const k = qtopic.get(r.question_id) || r.topic;
+      const cur = m.get(k) || { topic: k, n: 0, m: 0, mx: 0, ids: new Set() };
+      cur.n += 1;
+      if (attempt) { cur.m += Number(r.marks) || 0; cur.mx += Number(r.max_marks) || 0; }
+      cur.ids.add(r.question_id);
+      m.set(k, cur);
+    }
+    return [...m.values()].map((r) => ({ topic: r.topic, n: r.n, m: r.m, mx: r.mx, qd: r.ids.size }));
+  };
+  const rows = regroup(await q('select question_id, topic, marks, max_marks from kms.study_attempts where user_id=$1 and subject=$2', [t.uid, subject]), true);
+  const hints = regroup(await q('select question_id, topic from kms.hint_uses where user_id=$1 and subject=$2', [t.uid, subject]), false);
+  const open = regroup(await q("select question_id, topic from kms.mistakes where user_id=$1 and subject=$2 and status='open'", [t.uid, subject]), false);
   const by = (arr) => new Map(arr.map((r) => [r.topic, r]));
   const R = by(rows), H = by(hints), O = by(open);
   const topics = [...new Set([...names.keys(), ...R.keys()])].map((k) => {

@@ -99,18 +99,21 @@ SCREENS.originals = (root) => {
     const out = h('div', {});
     const run = () => {
       Object.assign(st, { q: pick.get(), tier: tierS.value, band: bandS.value }); out.innerHTML = '';
-      const units = pick.units(); if (!st.q || !units.length) { out.append(h('div', { class: 'muted' }, 'Type a topic, e.g. “ratio”, “circle theorems”, “histograms” or a spec reference like “A13”.')); return; }
+      const sub = findSubtopic(st.q);
+      const units = pick.units(); if (!st.q || (!units.length && !sub)) { out.append(h('div', { class: 'muted' }, 'Type a topic, e.g. “ratio”, “circle theorems”, “polygons” or a spec reference like “A13”.')); return; }
       const ids = new Set(units.map(u => u.id));
-      const qs = S.originalQuestions.filter(q => (q.units || []).some(u => ids.has(u)) && (st.tier === 'B' || q.tier[0] === st.tier) && (st.band === 'any' || q.grade_band === st.band))
-        .sort((a, b) => BAND_ORDER.indexOf(a.grade_band) - BAND_ORDER.indexOf(b.grade_band) || a.set - b.set || a.n - b.n);
-      out.append(h('div', { class: 'card' }, h('b', {}, 'Topics: '), units.map(u => h('span', { class: 'tag ' + (u.tier === 'H' ? 'H' : 'F') }, u.title)), h('div', { style: { marginTop: '6px' } }, h('b', {}, qs.length), ' original questions, easiest first.'),
+      const qs = interleaveSubtypes(S.originalQuestions.filter(q => (sub ? inSubtopic(q, sub) : (q.units || []).some(u => ids.has(u))) && (st.tier === 'B' || q.tier[0] === st.tier) && (st.band === 'any' || q.grade_band === st.band))
+        .sort((a, b) => BAND_ORDER.indexOf(a.grade_band) - BAND_ORDER.indexOf(b.grade_band) || a.set - b.set || a.n - b.n));
+      out.append(h('div', { class: 'card' }, h('b', {}, 'Topics: '), sub ? h('span', { class: 'tag' }, sub.name) : units.map(u => h('span', { class: 'tag ' + (u.tier === 'H' ? 'H' : 'F') }, u.title)), h('div', { style: { marginTop: '6px' } }, h('b', {}, qs.length), ' original questions, easiest first.'),
         h('div', { class: 'chips', style: { marginTop: '6px' } }, BAND_ORDER.map(b => { const n = qs.filter(q => q.grade_band === b).length; return n ? h('span', { class: 'tag g', title: GRADE_TIP }, `Grade ${b}: ${n}`) : null; }))));
       const list = h('div', {}); out.append(list); let shown = 0; const more = h('button', { class: 'btn line', onclick: () => page() }, 'Show more');
       function page() { const end = shown + 15; for (; shown < Math.min(end, qs.length); shown++) list.append(originalCard(qs[shown])); more.classList.toggle('hidden', shown >= qs.length); }
       page(); out.append(more);
+      if (qs.length) out.append(h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', { class: 'btn', onclick: () => saveTopicPack(qs, sub ? sub.name : units.map(u => u.title).join(', ')) }, '⬇️ Save all as PDF')));
     };
     pick.input.addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
-    view.append(h('div', { class: 'card' }, h('div', { class: 'row' }, field('Topic', pick.el), h('button', { class: 'btn big', onclick: run }, '🔎 Search')), h('div', { class: 'row', style: { marginTop: '12px' } }, field('Tier', tierS), field('Difficulty (GCSE grade)', bandS))), out);
+    const chips = subtopicChips((s) => { pick.input.value = s.name; run(); });
+    view.append(h('div', { class: 'card' }, h('div', { class: 'row' }, field('Topic', pick.el), h('button', { class: 'btn big', onclick: run }, '🔎 Search')), h('div', { class: 'row', style: { marginTop: '12px' } }, field('Tier', tierS), field('Difficulty (GCSE grade)', bandS)), h('div', { style: { marginTop: '10px' } }, h('b', { class: 'small' }, 'Or pick a sub-topic:'), chips)), out);
     if (st.q) run();
   }
   root.append(h('div', { id: 'ws-bar', class: 'banner hidden', style: { position: 'sticky', bottom: '0', marginTop: '10px' } }, h('div', {}, h('b', {}, 'Worksheet: '), h('span', { id: 'ws-count' }, '0'), ' questions'), h('div', { class: 'row' }, h('button', { class: 'btn line', onclick: exportWorksheet }, '⬇️ Save worksheet as PDF'), h('button', { class: 'btn line', onclick: () => { WS.items = []; updateWS(); go('originals'); } }, 'Clear'))));
@@ -170,4 +173,15 @@ function studentHome(root) {
     T('calc', '🧮', '#334155', 'Calculator', 'Scientific calculator with fractions and standard form.')));
   root.append(h('div', { class: 'card', style: { marginTop: '20px' } }, h('b', {}, '📦 In the app (works offline): '), `${nQ} original exam-style questions in ${nP} mock papers, every one with a hint, worked solution, mark scheme and common mistakes.`),
     h('p', { class: 'muted small', style: { marginTop: '10px' } }, 'Independent practice material written in the style of AQA GCSE Mathematics (8300). Not produced or endorsed by AQA.'));
+}
+
+async function saveTopicPack(items, title) {
+  let body = '<p class="muted">Original Mock questions © ' + BRAND.name + ' — independent practice material written in the style of AQA GCSE Mathematics (8300); not produced or endorsed by AQA.</p>';
+  items.forEach((q, i) => {
+    const p = S.paperById[q.paper];
+    body += `<div style="break-inside:avoid;margin:14px 0"><h3>Q${i + 1}. <span class="muted small">(${esc(paperLabel(p))}, question ${q.n}, ${q.marks || "?"} mark${q.marks === 1 ? "" : "s"}, Grade ${esc(q.grade_band || "")})</span></h3>${(q.images || []).map((im) => `<img class="qimg" src="${imgSrc(im)}" style="max-width:100%">`).join("")}</div>`;
+  });
+  body += '<div style="page-break-before:always"><h2>Answers and mark schemes</h2><table class="t"><tr><th>#</th><th>Paper</th><th>Question</th><th>Answer</th></tr>' + items.map((q, i) => `<tr><td>${i + 1}</td><td>${esc(paperLabel(S.paperById[q.paper]))}</td><td>${q.n}</td><td>${esc(q.answer || "")}</td></tr>`).join("") + "</table></div>";
+  const safe = String(title || "topic").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "topic";
+  await exportHtmlPdf(title || "Topic pack", body, safe + "-topic-pack.pdf");
 }

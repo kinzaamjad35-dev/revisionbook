@@ -120,10 +120,11 @@ SCREENS.papers = (root) => {
       out.append(h("div", { class: "muted" }, "Type a topic above, for example “circle theorems”, “quadratic graphs”, “ratio”, “A13” or “histograms”."));
       return;
     }
-    const units = pick.units();
+    const sub = findSubtopic(st.q);
+    const units = sub ? [] : pick.units();
     const words = normQ(st.q).split(" ").filter((w) => w.length > 3);
     const f = st;
-    const main = [], extra = [];
+    let main = [], extra = [];
     const ids = new Set(units.map((u) => u.id));
     const kw = units.flatMap((u) => u.keywords.map((k) => {
       try {
@@ -137,7 +138,7 @@ SCREENS.papers = (root) => {
       if (!p) continue;
       if (f.source === "original" && !isOriginal(q) || f.source === "aqa" && isOriginal(q)) continue;
       if (f.band !== "any" && (!isOriginal(q) || q.grade_band !== f.band)) continue;
-      const tagged = (q.units || []).some((u) => ids.has(u));
+      const tagged = sub ? (isOriginal(q) ? inSubtopic(q, sub) : sub.re.test(q.text || "")) : (q.units || []).some((u) => ids.has(u));
       const textHit = !tagged && (kw.length && kw.filter((r) => r.test(q.text)).length >= 2 || !units.length && words.length && words.every((w) => normQ(q.text).includes(w)));
       if (tagged && paperOk(p, f)) main.push(q);
       else if (f.extras && (tagged || textHit)) {
@@ -155,6 +156,18 @@ SCREENS.papers = (root) => {
     };
     main.sort(sorter);
     extra.sort(sorter);
+    // Originals: within each difficulty band, mix sub-types instead of grouping by mock set
+    const mix = (arr) => {
+      const orig = arr.filter((x) => isOriginal((x.q || x).paper));
+      if (orig.length < 2) return arr;
+      const mixed = interleaveSubtypes(orig.map((x) => x.q || x));
+      const wrap = arr.length && arr[0].q ? (q) => ({ q }) : (q) => q;
+      const byId = new Map(orig.map((x) => [(x.q || x).id, x]));
+      let i = 0;
+      return arr.map((x) => isOriginal((x.q || x).paper) ? byId.get(mixed[i++].id) : x);
+    };
+    main = mix(main);
+    extra = mix(extra);
     out.append(h(
       "div",
       { class: "card" },
@@ -200,8 +213,8 @@ SCREENS.papers = (root) => {
     "div",
     { class: "card" },
     h("div", { class: "row" }, field("Topic", pick.el), h("button", { class: "btn big", onclick: run }, "🔎 Search")),
-    h("div", { class: "row", style: { marginTop: "12px" } }, field("Tier", tierS), field("Paper", paperS), student ? null : field("Source", sourceS), field("Difficulty (GCSE grade)", bandS), student ? null : field("From year", fromS), student ? null : field("To year", toS), h("label", { class: "row", style: { gap: "6px", alignItems: "center", paddingBottom: "10px" } }, extrasC, "Include extra practice (other tier / related topics)"))
-  ), out);
+    h("div", { class: "row", style: { marginTop: "12px" } }, field("Tier", tierS), field("Paper", paperS), student ? null : field("Source", sourceS), field("Difficulty (GCSE grade)", bandS), student ? null : field("From year", fromS), student ? null : field("To year", toS), h("label", { class: "row", style: { gap: "6px", alignItems: "center", paddingBottom: "10px" } }, extrasC, "Include extra practice (other tier / related topics)"),
+    h("div", { style: { marginTop: "8px" } }, h("b", { class: "small" }, "Or pick a sub-topic:"), subtopicChips((pickSub) => { pick.input.value = pickSub.name; run(); })))), out);
   const browseView = h("div", { class: "hidden" });
   tabs.append(
     h("button", { class: "chip on", onclick: (e) => {
