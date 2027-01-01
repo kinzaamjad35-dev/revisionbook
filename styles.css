@@ -751,3 +751,14 @@ body.report-page #report{margin:var(--s-6) auto var(--s-9)!important;padding:0 v
 .how-table{width:100%;border-collapse:collapse;font-size:var(--fs-sm,14px)}
 .how-table th,.how-table td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
 .how-free h2{margin-top:6px}
+
+/* Day-by-day study plan: keep wide schedules inside their own scrolling table on phones. */
+#study-body .plan-week > div { max-width: 100%; }
+#plan-only-topics { min-width: 0; max-width: 100%; }
+@media (max-width: 600px) {
+  #study-body .plan-week { contain: inline-size; }
+  #study-body #plan-start, #study-body #plan-exam { max-width: 100%; }
+}
+@media (max-width: 600px) {
+  #study-body .card > label:has(input[type="date"]) { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 8px 4px 0; }
+}

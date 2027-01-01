@@ -67,9 +67,10 @@ async function attempt(ident, b) {
   await q('insert into kms.study_attempts(user_id,subject,question_id,topic,marks,max_marks,correct) values($1,$2,$3,$4,$5,$6,$7)', [u.id, subject, x.id, topicOf(x), marks, max, correct]);
   let mistake = null;
   if (!correct) mistake = await addMistake(ident, { subject, question_id: x.id, reason: b.reason, note: b.note, auto: true }).catch((e) => (e.code === 'LIMIT' ? { limited: true } : Promise.reject(e)));
+  await (await import('./daily-plan.mjs')).syncDailyPlan(u.id);
   return { ok: true, correct, marks, max, topic: topicOf(x), mistake };
 }
-async function heatmap(ident, { subject = 'maths', student } = {}) {
+export async function heatmap(ident, { subject = 'maths', student } = {}) {
   subjectOk(subject);
   const t = await target(ident, student);
   const ent = t.self ? await effective(ident) : await entOf(t.uid);
@@ -180,6 +181,7 @@ async function hintAI(ident, b) {
 // ---------- Personal Study Plan ----------
 const WEIGHT = { red: 3, amber: 2, grey: 2, green: 1 };
 async function makePlan(ident, b) {
+  if (b && b.daily) return (await import('./daily-plan.mjs')).makeDailyPlan(ident, b);
   const t = await target(ident, b.student);
   const ent = t.self ? await effective(ident) : await entOf(t.uid);
   const free = ent.plan === 'free' && ent.role !== 'tutor' && !(ent.trial && !ent.trial_expired);
@@ -237,10 +239,9 @@ async function makePlan(ident, b) {
   return { ok: true, plan };
 }
 async function getPlan(ident, { student } = {}) {
-  const t = await target(ident, student);
-  const r = await one('select plan, updated_at from kms.study_plans where user_id=$1', [t.uid]);
-  return { plan: r ? (typeof r.plan === 'string' ? JSON.parse(r.plan) : r.plan) : null, updated_at: r ? r.updated_at : null };
+  return (await import('./daily-plan.mjs')).refreshDailyPlan(ident, student);
 }
+
 
 // ---------- sharing with a tutor ----------
 async function share(ident, b, on) {
@@ -279,6 +280,8 @@ export async function studyRoute(p, m, ident, url, readBody) {
   if (p === '/api/study/hint' && m === 'GET') return hint(ident, sp);
   if (p === '/api/study/hint/ai' && m === 'POST') return hintAI(ident, await readBody());
   if (p === '/api/study/plan' && m === 'GET') return getPlan(ident, sp);
+  if (p === '/api/study/plan/topics' && m === 'GET') return (await import('./daily-plan.mjs')).getPlanTopics(ident, sp);
+  if (p === '/api/study/plan/day' && m === 'POST') return (await import('./daily-plan.mjs')).markPlanDay(ident, await readBody());
   if (p === '/api/study/plan' && m === 'POST') return makePlan(ident, await readBody());
   if (p === '/api/study/share' && m === 'POST') return share(ident, await readBody(), true);
   if (p === '/api/study/unshare' && m === 'POST') return share(ident, await readBody(), false);

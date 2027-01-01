@@ -55,7 +55,7 @@ const Study = (() => {
     box.append(h("p", { class: "muted" }, "🟥 " + s.red + " to fix · 🟧 " + s.amber + " getting there · 🟩 " + s.green + " secure · ⬜ " + s.grey + " not tried yet"));
     box.append(h("div", { class: "heat-grid", id: "heatmap" }, hm.topics.map((t) => h("button", {
       class: "heat-cell rag-" + t.rag, "data-topic": t.topic, title: t.name + (t.pct == null ? " — not tried" : " — " + t.pct + "% over " + t.attempts + " attempts"),
-      style: { background: RAGC[t.rag] }, onclick: () => { if (st.student) return; st.tab = "practice"; st.topic = t.topic; st.q = null; st.hintLevel = 0; render(); },
+      style: { background: RAGC[t.rag] }, onclick: () => { if (st.student) return; st.planSession = null; st.tab = "practice"; st.topic = t.topic; st.q = null; st.hintLevel = 0; render(); },
     }, h("b", {}, t.name), h("span", {}, t.pct == null ? "—" : t.pct + "%"), t.open_mistakes ? h("small", {}, "📕 " + t.open_mistakes) : null))));
   }
 
@@ -66,13 +66,31 @@ const Study = (() => {
     const rank = { red: 0, grey: 1, amber: 2, green: 3 };
     const weak = hm.topics.filter((t) => t.questions).sort((a, b) => rank[a.rag] - rank[b.rag])[0];
     const topic = st.topic || (weak && weak.topic);
-    const topicKey = (x) => { const u = (x.units || [])[0]; const split = { "G-angles": ["polygons", "parallel-lines", "triangles", "angle-facts", "circle-properties"], "S-cumfreq": ["cumulative-frequency", "box-plots", "histograms"], "S-averages": ["averages", "sampling"], "G-shapes": ["plans-elevations", "shape-properties"], "G-construct": ["constructions", "loci"] }; const s0 = x.subtopics && x.subtopics[0]; return u && s0 && (split[u] || []).includes(s0) ? u + "/" + s0 : (u && s0 && split[u] ? u + "/" + split[u][split[u].length - 1] : (u || "other")); };
+    const topicKey = (x) => { const u = (x.units || [])[0]; const split = { "G-angles": ["polygons", "parallel-lines", "triangles", "angle-facts", "circle-properties"], "S-cumfreq": ["cumulative-frequency", "box-plots", "histograms"], "S-averages": ["averages", "sampling"], "G-shapes": ["plans-elevations", "shape-properties"], "G-construct": ["constructions", "loci"] }; const s0 = x.subtopics && x.subtopics[0]; return u && s0 && (split[u] || []).includes(s0) ? u + "/" + s0 : (u && s0 && split[u] ? u + "/" + split[u][split[u].length - 1] : (u || x.topic || "other")); };
     const pool = all.filter((x) => topicKey(x) === topic);
     const inTopic = (y) => !topic || topicKey(y) === topic;
     const cur = st.q && all.find((y) => y.id === st.q && inTopic(y));
     const x = cur || pool[Math.floor(Math.random() * pool.length)] || (topic ? null : all[0]);
     if (!x) return box.append(h("p", {}, "No questions for this topic yet. Pick another topic on the heatmap."));
     st.q = x.id;
+    const ps = st.planSession;
+    if (ps && ps.subject === st.subject && ps.topic === topic) {
+      const cur = await api("plan").catch(() => null);
+      const d = cur && planDays(cur.plan).find((v) => v.date === ps.date);
+      const sess = d && d.sessions.find((v) => v.id === ps.id);
+      if (sess) {
+        const complete = d.done || sess.done >= sess.target;
+        const next = d.sessions.find((v) => v.id !== sess.id && v.done < v.target);
+        box.append(h("div", { class: "card", id: "plan-session-progress", style: { marginBottom: "12px" } },
+          h("b", {}, ps.title + " · " + hoursText(sess.minutes)), " · ",
+          h("span", { id: "plan-session-count" }, progressText(sess)),
+          complete ? h("div", { class: "small" }, d.done ? "✅ Today's session is complete." : "✅ This part of your session is complete.") : null,
+          h("div", { class: "row", style: { display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "8px" } },
+            sess.kind === "catchup" ? h("button", { class: "btn line sm", onclick: () => openPlanSession(sess, d, true) }, "Review " + sess.title + " mistakes") : null,
+            complete && next ? h("button", { class: "btn sm", onclick: () => openPlanSession(next, d) }, "Next: " + next.title) : null,
+            h("button", { class: "btn line sm", onclick: () => { st.planSession = null; st.tab = "plan"; render(); } }, "Back to study plan"))));
+      }
+    } else if (ps) st.planSession = null;
     const ladder = h("div", { class: "hint-ladder", id: "hint-ladder" });
     const showHints = async (lvl) => {
       // the steps can take a couple of seconds on the preview: show that they are on their way
@@ -115,6 +133,28 @@ const Study = (() => {
 
   async function mistakesTab(box) {
     const r = await api("mistakes?" + qs({ subject: st.subject, student: st.student }));
+    const filter = st.mistakeFilter;
+    if (filter) {
+      let own = [];
+      try { own = await questionsFor(filter.subject); } catch {}
+      const map = new Map(own.map((x) => [x.id, x]));
+      // The server stores attempts' topics at the time of the attempt; use current question data where available.
+      r.mistakes = r.mistakes.filter((m) => {
+        if (m.subject !== filter.subject) return false;
+        const x = map.get(m.question_id);
+        if (!x) return m.topic === filter.topic || filter.topic.startsWith(m.topic + "/");
+        const u = (x.units || [])[0], sub = x.subtopics && x.subtopics[0];
+        const split = { "G-angles": ["polygons", "parallel-lines", "triangles", "angle-facts", "circle-properties"], "S-cumfreq": ["cumulative-frequency", "box-plots", "histograms"], "S-averages": ["averages", "sampling"], "G-shapes": ["plans-elevations", "shape-properties"], "G-construct": ["constructions", "loci"] };
+        const k = u && sub && split[u] ? u + "/" + (split[u].includes(sub) ? sub : split[u][split[u].length - 1]) : (u || x.topic || "other");
+        return k === filter.topic;
+      });
+      r.open = r.mistakes.filter((m) => m.status === "open").length;
+      r.due = r.mistakes.filter((m) => m.status === "open" && new Date(m.next_review) <= new Date()).length;
+      box.append(h("div", { class: "card", id: "mistake-filter" }, h("b", {}, "Mistake Book · " + filter.title), " ",
+        h("button", { class: "btn line sm", onclick: () => { st.tab = "practice"; st.subject = filter.subject; st.topic = filter.topic; st.q = null; st.hintLevel = 0; st.mistakeFilter = null; render(); } }, "Practise " + filter.title), " ",
+        h("button", { class: "btn line sm", onclick: () => { st.mistakeFilter = null; render(); } }, "Show all mistakes"), " ",
+        h("button", { class: "btn line sm", onclick: () => { st.mistakeFilter = null; st.tab = "plan"; render(); } }, "Back to study plan")));
+    }
     box.append(h("p", { class: "muted", id: "mistake-summary" }, r.open + " open · " + r.due + " due for review"));
     const list = h("div", { id: "mistake-list" });
     // The server returns only questions this account can see, so locked questions stay hidden.
@@ -135,10 +175,98 @@ const Study = (() => {
       !st.student && m.status === "open" ? h("div", { class: "row", style: { display: "flex", gap: "6px", marginTop: "6px" } },
         h("button", { class: "btn ok sm review-ok", onclick: async () => { await api("mistakes/" + m.id, { got_it: true }); render(); } }, "Got it now"),
         h("button", { class: "btn line sm review-again", onclick: async () => { await api("mistakes/" + m.id, { got_it: false }); render(); } }, "Still wrong"),
-        h("button", { class: "btn line sm", onclick: () => { st.tab = "practice"; st.q = m.question_id; render(); } }, "Try again")) : null));
+        h("button", { class: "btn line sm", onclick: () => { st.tab = "practice"; st.subject = m.subject; st.q = m.question_id; if (filter) st.topic = filter.topic; render(); } }, "Try again")) : null));
     if (!r.mistakes.length) list.append(h("p", { class: "muted" }, "No mistakes logged yet. Wrong answers in Practice land here automatically."));
     box.append(list);
     if (typeof renderMath === "function") renderMath(list);
+  }
+
+  // Shared topic + sub-topic tick list for Build my own mock and the study plan.
+  function topicPicker(prefix, chosen, current, onChange) {
+    const search = h("input", { type: "search", id: prefix + "-search", placeholder: "Search topics, e.g. functions, polygons", "aria-label": "Search topics", style: { width: "100%", boxSizing: "border-box" } });
+    const list = h("div", { id: prefix + "-topics", style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 280px), 1fr))", gap: "4px 12px", maxHeight: "300px", overflowY: "auto", margin: "8px 0" } });
+    const summary = h("div", { class: "small", id: prefix + "-selected", style: { margin: "6px 0" } });
+    const matches = () => {
+      const terms = search.value.toLowerCase().split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+      return current().filter((t) => {
+        if (!terms.length) return true;
+        const text = (t.name + " " + t.group + " " + t.search + " " + t.id).toLowerCase();
+        return terms.some((term) => text.includes(term) || (term.length > 3 && term.endsWith("s") && text.includes(term.slice(0, -1))));
+      });
+    };
+    const drawSummary = () => {
+      summary.innerHTML = "";
+      summary.append(h("b", {}, chosen.size + " topic" + (chosen.size === 1 ? "" : "s") + " selected"));
+      if (chosen.size) summary.append(": " + current().filter((t) => chosen.has(t.id)).map((t) => t.name).join(", "));
+    };
+    const draw = () => {
+      list.innerHTML = "";
+      for (const t of matches()) {
+        list.append(h("label", { style: { display: "flex", gap: "6px", alignItems: "flex-start", padding: "4px", cursor: "pointer" } },
+          h("input", { type: "checkbox", class: prefix + "-topic", style: { flex: "none", marginTop: "4px" }, value: t.id, checked: chosen.has(t.id), onchange: (e) => { if (e.target.checked) chosen.add(t.id); else chosen.delete(t.id); onChange(); drawSummary(); } }),
+          h("span", {}, (t.parent ? t.group + " → " : "") + t.name, h("span", { class: "muted small" }, " (" + t.count + ")"))));
+      }
+      if (!list.children.length) list.append(h("p", { class: "muted" }, "No topics found."));
+      drawSummary();
+    };
+    search.addEventListener("input", draw);
+    return { search, list, summary, matches, draw, drawSummary };
+  }
+
+  const localDay = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+  const dayLabel = (d) => new Date(d + "T00:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).replace(",", "");
+  const hoursText = (m) => {
+    const v = Number(m) || 0;
+    if (v % 15 === 0) return v / 60 + " h";
+    const whole = Math.floor(v / 60), rest = v % 60;
+    return (whole ? whole + " h " : "") + rest + " min";
+  };
+  const sessionActivity = (s) => s.activity || (s.kind === "mock" ? "Timed mock" : s.kind === "mistakes" ? "Mistake Book review" : s.kind === "catchup" ? "Catch-up practice with hints + Mistake Book review" : "Practice with hints");
+  const planDays = (P) => (P && P.weeks ? P.weeks.flatMap((w) => w.days || []) : []);
+
+  function openPlanSession(s, d, mistakes = false) {
+    if (st.student) return;
+    st.q = null; st.hintLevel = 0; st.planSession = null; st.mistakeFilter = null;
+    if (s.subject) st.subject = s.subject;
+    if (s.kind === "mock") {
+      st.mock = null; st.tab = "mock";
+      st.mockPreset = { subject: st.subject, tier: s.tier, topics: s.topics || [], minutes: Math.max(5, Math.min(180, Math.round(s.minutes))) };
+    } else if (mistakes || s.kind === "mistakes") {
+      st.tab = "mistakes";
+      if (s.topic) st.mistakeFilter = { subject: s.subject, topic: s.topic, title: s.title };
+    } else {
+      st.tab = "practice"; st.topic = s.topic;
+      if (d) st.planSession = { date: d.date, id: s.id, subject: s.subject, topic: s.topic, title: s.title };
+    }
+    render();
+  }
+
+  function progressText(s) {
+    if (s.kind === "mock") return s.done ? "Mock completed" : "Mock not completed yet";
+    return (s.done || 0) + " / " + s.target + " questions";
+  }
+
+  function todayCard(cur) {
+    const P = cur && cur.plan;
+    if (!P || P.version !== 2) return null;
+    const today = cur.today || localDay();
+    const days = planDays(P), d = days.find((x) => x.date === today);
+    const card = h("div", { class: "card plan-today", id: "plan-today", style: { border: "2px solid #7c6cf2", margin: "12px 0" } },
+      h("h3", { style: { margin: "0 0 8px" } }, "Today · " + dayLabel(today) + (d && d.done ? " ✅" : "")));
+    if (!d || d.rest || !d.sessions.length) {
+      card.append(h("p", {}, !d ? (today < P.start_date ? "Your plan starts on " + dayLabel(P.start_date) + "." : today >= P.exam_date ? "This plan has reached its test date." : "No study session is planned for today.") : "Rest day — no study planned."));
+      const next = days.find((x) => x.date > today && x.sessions.length);
+      if (next) card.append(h("p", { class: "muted small" }, "Next: " + dayLabel(next.date) + " · " + next.sessions.map((s) => s.title + " · " + hoursText(s.minutes)).join("; ")));
+      return card;
+    }
+    card.append(h("ul", { style: { margin: "0 0 8px", paddingLeft: "20px" } }, d.sessions.map((s) =>
+      h("li", { style: { margin: "6px 0" } }, h("b", {}, (s.subject ? subjName(s.subject) + " · " : "") + s.title), " · " + hoursText(s.minutes) + " · " + sessionActivity(s),
+        h("div", { class: "muted small plan-progress" }, progressText(s)),
+        !st.student && d.sessions.length > 1 ? h("button", { class: "btn line sm", onclick: () => openPlanSession(s, d) }, s.kind === "mock" ? "Open timed mock" : s.kind === "mistakes" ? "Review mistakes" : "Practise") : null,
+        !st.student && s.kind === "catchup" ? [" ", h("button", { class: "btn line sm", onclick: () => openPlanSession(s, d, true) }, "Review " + s.title + " mistakes")] : null))));
+    const next = d.sessions.find((s) => (s.done || 0) < s.target) || d.sessions[0];
+    if (!st.student) card.append(h("button", { class: "btn", id: "plan-start-today", onclick: () => openPlanSession(next, d) }, d.done ? "Start today's session again" : "Start today's session"));
+    return card;
   }
 
   async function planTab(box) {
@@ -151,24 +279,190 @@ const Study = (() => {
     const boxes = {};
     const allBox = h("input", { type: "checkbox", id: "plan-all-subjects" });
     const syncAll = () => { allBox.checked = unlocked.every((x) => chosen.has(x)); allBox.indeterminate = !allBox.checked && chosen.size > 0; };
-    allBox.onchange = () => { chosen.clear(); if (allBox.checked) unlocked.forEach((x) => chosen.add(x)); for (const x of unlocked) boxes[x].checked = chosen.has(x); syncAll(); };
+    allBox.onchange = () => { chosen.clear(); if (allBox.checked) unlocked.forEach((x) => chosen.add(x)); for (const x of unlocked) boxes[x].checked = chosen.has(x); syncAll(); refreshTopicSubjects(); };
     const picker = h("div", { class: "plan-subjects", id: "plan-subjects", style: { display: "flex", flexWrap: "wrap", gap: "6px 14px", margin: "8px 0" } },
       h("b", { style: { width: "100%" } }, "Subjects in your plan"),
       unlocked.length > 1 ? h("label", {}, allBox, " All subjects") : null,
-      unlocked.map((x) => h("label", { class: "plan-subject" }, boxes[x] = h("input", { type: "checkbox", class: "plan-subject-box", "data-subject": x, checked: chosen.has(x), onchange: (e) => { if (e.target.checked) chosen.add(x); else chosen.delete(x); syncAll(); } }), " " + subjName(x))));
+      unlocked.map((x) => h("label", { class: "plan-subject" }, boxes[x] = h("input", { type: "checkbox", class: "plan-subject-box", "data-subject": x, checked: chosen.has(x), onchange: (e) => { if (e.target.checked) chosen.add(x); else chosen.delete(x); syncAll(); refreshTopicSubjects(); } }), " " + subjName(x))));
+    const today = localDay();
+    const startDate = h("input", { type: "date", id: "plan-start", min: today, value: cur.plan && cur.plan.start_date && cur.plan.start_date >= today ? cur.plan.start_date : today });
+    const weekdays = new Set(cur.plan && cur.plan.weekdays ? cur.plan.weekdays : [0, 1, 2, 3, 4, 5, 6]);
+    const dayPicker = h("div", { id: "plan-weekdays", style: { display: "flex", flexWrap: "wrap", gap: "6px 12px", margin: "8px 0" } },
+      h("b", { style: { width: "100%" } }, "Days you study"),
+      [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]].map(([n, label]) =>
+        h("label", {}, h("input", { type: "checkbox", class: "plan-weekday", value: n, checked: weekdays.has(n), onchange: (e) => { if (e.target.checked) weekdays.add(n); else weekdays.delete(n); } }), " " + label)));
+
+    const limited = new Map();
+    for (const [subject, list] of Object.entries((cur.plan && cur.plan.topics) || {})) if (chosen.has(subject) && Array.isArray(list)) limited.set(subject, new Set(list));
+    const topicData = new Map();
+    const topicSubject = h("select", { id: "plan-topic-subject", "aria-label": "Subject for topic selection" });
+    const topicList = h("div", {});
+    const topicTotal = h("div", { class: "small", id: "plan-topic-total", style: { margin: "8px 0" } });
+    const topicTotals = () => {
+      topicTotal.innerHTML = "";
+      const parts = [];
+      for (const [subject, set] of limited) if (set.size && chosen.has(subject)) {
+        const names = (topicData.get(subject) || []).filter((t) => set.has(t.id)).map((t) => t.name);
+        parts.push(subjName(subject) + ": " + (names.length === set.size ? names.join(", ") : set.size + " topic" + (set.size === 1 ? "" : "s")));
+      }
+      topicTotal.append(parts.length ? "Only these topics — " + parts.join(" · ") : "No topics selected — your plan will include all topics in the chosen subjects.");
+    };
+    let topicRequest = 0;
+    const drawPlanTopics = async () => {
+      const request = ++topicRequest, subject = topicSubject.value;
+      topicList.innerHTML = "";
+      if (!subject) { topicList.append(h("p", { class: "muted" }, "Choose a subject first.")); return; }
+      topicList.append(h("p", { class: "muted small" }, "Loading topics…"));
+      try {
+        if (!topicData.has(subject)) {
+          const data = await api("plan/topics?" + qs({ subject, student: st.student }));
+          topicData.set(subject, data.topics || []);
+        }
+        if (request !== topicRequest) return;
+        if (!limited.has(subject)) limited.set(subject, new Set());
+        const set = limited.get(subject);
+        const tp = topicPicker("plan", set, () => topicData.get(subject) || [], topicTotals);
+        topicList.innerHTML = "";
+        topicList.append(tp.search, tp.list,
+          h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
+            h("button", { class: "btn line sm", onclick: () => { for (const t of tp.matches()) set.add(t.id); tp.draw(); topicTotals(); } }, "Select all shown topics"),
+            h("button", { class: "btn line sm", onclick: () => { set.clear(); tp.draw(); topicTotals(); } }, "Clear selection")),
+          tp.summary);
+        tp.draw(); topicTotals();
+      } catch (e) {
+        if (request !== topicRequest) return;
+        topicList.innerHTML = ""; topicList.append(errBox(e));
+      }
+    };
+    const onlyTopics = h("details", { id: "plan-only-topics", open: [...limited.values()].some((x) => x.size > 0), style: { margin: "10px 0" } },
+      h("summary", { style: { cursor: "pointer", fontWeight: "700" } }, "Only these topics (optional)"),
+      h("p", { class: "muted small" }, "Tick whole topics or individual sub-topics, such as Polygons or Box plots. If you choose topics, only those topics and their subjects go into your plan."),
+      h("label", {}, "Subject ", topicSubject), h("div", { style: { height: "8px" } }), topicList, topicTotal);
+    const refreshTopicSubjects = () => {
+      for (const subject of [...limited.keys()]) if (!chosen.has(subject)) limited.delete(subject);
+      const available = unlocked.filter((x) => chosen.has(x));
+      const previous = topicSubject.value;
+      topicSubject.innerHTML = "";
+      for (const subject of available) topicSubject.append(h("option", { value: subject }, subjName(subject)));
+      const initial = available.includes(previous) ? previous : (available.find((x) => limited.get(x)?.size) || (available.includes(st.subject) ? st.subject : available[0]));
+      if (initial) topicSubject.value = initial;
+      topicTotals();
+      if (onlyTopics.open && (previous !== topicSubject.value || !topicList.children.length)) drawPlanTopics();
+    };
+    topicSubject.addEventListener("change", drawPlanTopics);
+    onlyTopics.addEventListener("toggle", () => { if (onlyTopics.open && !topicList.children.length) { refreshTopicSubjects(); } });
+    refreshTopicSubjects();
+
     syncAll();
-    box.append(h("div", { class: "card" }, h("label", {}, "Exam date ", exam), " ", h("label", {}, "Hours a week ", hrs), picker,
-      h("button", { class: "btn sm", id: "plan-make", onclick: async () => {
+    const todayBox = todayCard(cur);
+    if (todayBox) box.append(todayBox);
+    const make = h("button", { class: "btn sm", id: "plan-make", onclick: async () => {
         const sel = unlocked.filter((x) => chosen.has(x));
         if (!sel.length) return box.append(h("div", { class: "err" }, "Pick at least one subject for your plan."));
-        try { await api("plan", { exam_date: exam.value || undefined, hours_per_week: Number(hrs.value), subjects: sel, student: st.student || undefined }); toast("Plan ready 🗓️", "ok"); render(); } catch (e) { box.append(errBox(e)); }
-      } }, cur.plan ? "Rebuild my plan" : "Make my plan")));
+        if (!weekdays.size) return box.append(h("div", { class: "err" }, "Choose at least one study day."));
+        const topics = Object.fromEntries(sel.filter((x) => limited.get(x)?.size).map((x) => [x, [...limited.get(x)]]));
+        make.disabled = true;
+        try {
+          await api("plan", { daily: true, start_date: startDate.value || today, exam_date: exam.value || undefined, hours_per_week: Number(hrs.value), weekdays: [...weekdays], subjects: sel, topics, tz: -new Date().getTimezoneOffset(), student: st.student || undefined });
+          toast("Plan ready 🗓️", "ok"); render();
+        } catch (e) { box.append(errBox(e)); make.disabled = false; }
+      } }, cur.plan ? "Rebuild my plan" : "Make my plan");
+    box.append(h("div", { class: "card" }, h("label", {}, "Start date ", startDate), " ", h("label", {}, "Exam / test date ", exam), " ", h("label", {}, "Hours a week ", hrs), picker, onlyTopics, dayPicker, make));
+    if (onlyTopics.open) drawPlanTopics();
     if (!cur.plan) return box.append(h("p", { class: "muted" }, "Your plan puts your red and amber topics first, with Mistake Book reviews and a timed mock before the exam."));
     const P = cur.plan;
+    if (P.preview && P.version === 2) box.append(h("div", { class: "banner info study-locked" }, h("div", {}, "Free accounts see the first week. Unlock a plan for the full schedule up to your exam."), h("button", { class: "btn line sm", onclick: () => go("plans") }, "See plans")));
+    if (P.version === 2) return dailyPlanView(box, cur);
     if (P.preview) box.append(h("div", { class: "banner info study-locked" }, h("div", {}, "Free accounts see the first week. Unlock a plan for the full schedule up to your exam."), h("button", { class: "btn line sm", onclick: () => go("plans") }, "See plans")));
     box.append(h("div", { id: "plan-weeks" }, P.weeks.map((w) => h("div", { class: "card plan-week" }, h("b", {}, "Week " + w.week + " · from " + w.starts),
       h("ul", {}, w.sessions.map((s) => h("li", { class: "plan-session " + s.kind }, (s.kind === "mock" ? "📝 " : s.kind === "mistakes" ? "📕 " : "✏️ ") + (s.subject ? subjName(s.subject) + " · " : "") + s.title + " (" + s.minutes + " min)")))))));
     box.append(h("p", { class: "muted small" }, "Made by " + P.made_by + " · " + P.subjects.map(subjName).join(", ")));
+  }
+
+  function dailyPlanView(box, cur) {
+    const P = cur.plan;
+    const titleOf = (s) => (s.subject ? subjName(s.subject) + " · " : "") + s.title;
+    const weekTotal = (w) => w.days.reduce((n, d) => n + (d.minutes || 0), 0);
+    const print = h("button", { class: "btn line sm", id: "plan-print", onclick: () => {
+      const w = window.open("", "_blank");
+      if (!w) { box.append(h("div", { class: "err" }, "Allow pop-ups to print your study plan, or save it as a PDF.")); return; }
+      w.opener = null;
+      w.document.write('<!doctype html><html><head><title>My study plan</title><style>body{font-family:Arial,sans-serif;padding:20px}table{width:100%;border-collapse:collapse;margin-bottom:20px}th,td{border:1px solid #ccc;padding:7px;text-align:left}tr{break-inside:avoid}</style></head><body><h1>My study plan</h1>' + exportBody() + '</body></html>');
+      w.document.close(); w.focus(); w.print();
+    } }, "Print");
+    function exportBody() {
+      let body = "<p>" + esc(P.subjects.map(subjName).join(", ")) + " · " + esc(P.hours_per_week) + " hours a week · " + esc(dayLabel(P.start_date)) + " until " + esc(dayLabel(P.exam_date)) + "</p>";
+      for (const w of P.weeks) {
+        body += "<h3>Week " + w.week + " · from " + esc(dayLabel(w.starts)) + " · " + esc(hoursText(weekTotal(w))) + '</h3><table style="width:100%;border-collapse:collapse"><thead><tr><th style="text-align:left">Date</th><th style="text-align:left">Sub-topic</th><th style="text-align:left">Hours</th><th style="text-align:left">Activity</th><th>Done</th></tr></thead><tbody>';
+        for (const d of w.days) {
+          if (!d.sessions.length) {
+            body += '<tr><td style="padding:5px;border-bottom:1px solid #ddd">' + esc(dayLabel(d.date)) + '</td><td colspan="4" style="padding:5px;border-bottom:1px solid #ddd">Rest</td></tr>';
+            continue;
+          }
+          for (const s of d.sessions) body += '<tr><td style="padding:5px;border-bottom:1px solid #ddd">' + esc(dayLabel(d.date)) + '</td><td style="padding:5px;border-bottom:1px solid #ddd">' + esc(titleOf(s)) + (s.focus ? "<br><small>Focus: " + esc(s.focus) + "</small>" : "") + '</td><td style="padding:5px;border-bottom:1px solid #ddd">' + esc(hoursText(s.minutes)) + '</td><td style="padding:5px;border-bottom:1px solid #ddd">' + esc(sessionActivity(s)) + '</td><td style="padding:5px;text-align:center;border-bottom:1px solid #ddd">' + (d.done ? "✓" : "") + "</td></tr>";
+        }
+        body += "</tbody></table>";
+      }
+      return body;
+    }
+    const pdf = h("button", { class: "btn line sm", id: "plan-pdf", onclick: async () => {
+      pdf.disabled = true;
+      try { await exportHtmlPdf("My study plan", exportBody(), "study-plan.pdf"); } catch (e) { pdf.after(errBox(e)); }
+      pdf.disabled = false;
+    } }, "⬇️ Save plan PDF");
+
+    const weeksEl = h("div", { id: "plan-weeks" });
+    const toolbar = h("div", { class: "row", style: { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", margin: "12px 0" } },
+      h("b", { style: { marginRight: "auto" } }, "Your day-by-day plan · " + P.hours_per_week + " hours a week · test on " + dayLabel(P.exam_date)), pdf, print);
+    const draw = (planCur) => {
+      weeksEl.innerHTML = "";
+      const plan = planCur.plan;
+      for (const w of plan.weeks) {
+        const table = h("table", { class: "plan-table", style: { width: "100%", borderCollapse: "collapse", marginTop: "8px", minWidth: "620px" } },
+          h("thead", {}, h("tr", {}, ["Date", "Sub-topic", "Hours", "Activity", "Done"].map((x) => h("th", { style: { textAlign: "left", padding: "6px", borderBottom: "1px solid #ccc" } }, x)))));
+        const tbody = h("tbody", {});
+        const cell = (content, attrs = {}) => h("td", { style: { padding: "7px 6px", borderBottom: "1px solid rgba(128,128,128,.25)", verticalAlign: "top" }, ...attrs }, content);
+        for (const d of w.days) {
+          if (!d.sessions.length) {
+            tbody.append(h("tr", { class: "plan-day plan-rest", "data-date": d.date }, cell(dayLabel(d.date)), cell(h("span", { class: "muted" }, "Rest day"), { colspan: 4 })));
+            continue;
+          }
+          const tick = h("input", { type: "checkbox", class: "plan-day-done", checked: !!d.done, disabled: !!st.student, "aria-label": "Mark " + dayLabel(d.date) + " as done",
+            onchange: async (e) => {
+              e.target.disabled = true;
+              try {
+                const updated = await api("plan/day", { date: d.date, done: e.target.checked });
+                draw(updated);
+                const old = document.getElementById("plan-today");
+                const next = todayCard(updated);
+                if (old && next) old.replaceWith(next);
+              } catch (err) { e.target.checked = !!d.done; e.target.disabled = false; box.append(errBox(err)); }
+            } });
+          d.sessions.forEach((s, i) => {
+            const icon = s.kind === "mock" ? "📝 " : s.kind === "mistakes" ? "📕 " : "✏️ ";
+            const link = st.student ? h("b", {}, titleOf(s)) : h("button", { class: "btn line sm plan-practice", "data-topic": s.topic || null, style: { whiteSpace: "normal", textAlign: "left" }, onclick: () => openPlanSession(s, d) }, titleOf(s));
+            tbody.append(h("tr", { class: "plan-day plan-session " + s.kind, "data-date": d.date, style: d.date === planCur.today ? { background: "rgba(124,108,242,.10)" } : null },
+              i === 0 ? cell(h("div", {}, h("b", {}, dayLabel(d.date)),
+                d.missed ? h("div", { class: "muted small" }, d.rolled_to ? "Missed · moved to " + dayLabel(d.rolled_to) : "Missed") : null), { rowspan: d.sessions.length }) : null,
+              cell(h("div", {}, icon, link,
+                s.rag === "red" || s.rag === "amber" ? h("span", { title: s.rag === "red" ? "Needs more practice" : "Getting there", style: { display: "inline-block", width: "9px", height: "9px", borderRadius: "50%", background: RAGC[s.rag], marginLeft: "6px" } }) : null,
+                s.focus ? h("div", { class: "muted small", style: { marginTop: "4px" } }, "Focus: " + s.focus) : null,
+                s.rolled_from ? h("div", { class: "muted small" }, "Moved from " + dayLabel(s.rolled_from)) : null)),
+              cell(hoursText(s.minutes), { style: { padding: "7px 6px", borderBottom: "1px solid rgba(128,128,128,.25)", verticalAlign: "top", whiteSpace: "nowrap" } }),
+              cell(h("div", {}, sessionActivity(s),
+                d.date === planCur.today || s.done ? h("div", { class: "muted small" }, progressText(s)) : null,
+                !st.student && s.kind === "catchup" ? h("div", {}, h("button", { class: "btn line sm", style: { marginTop: "4px" }, onclick: () => openPlanSession(s, d, true) }, "Review mistakes")) : null)),
+              i === 0 ? cell(h("label", { title: d.auto ? "Completed automatically when you reached the target" : "Mark this day as done" }, tick, d.auto ? h("span", { class: "muted small" }, " auto") : null), { rowspan: d.sessions.length }) : null));
+          });
+        }
+        table.append(tbody);
+        weeksEl.append(h("div", { class: "card plan-week" }, h("b", {}, "Week " + w.week + " · from " + dayLabel(w.starts) + " · " + hoursText(weekTotal(w))),
+          h("div", { style: { overflowX: "auto" } }, table)));
+      }
+    };
+    box.append(toolbar, weeksEl);
+    draw(cur);
+    box.append(h("p", { class: "muted small" }, "Made by " + P.made_by + " · " + P.subjects.map(subjName).join(", ") + (P.exam_date && planDays(P).length >= 182 ? " · Shows the first 26 weeks" : "")));
   }
 
   async function shareTab(box) {
@@ -238,7 +532,7 @@ const Study = (() => {
   function customBuilder() {
     const subject = st.subject;
     const body = h("div", {});
-    const card = h("details", { class: "card", id: "custom-mock", style: { marginBottom: "12px" } },
+    const card = h("details", { class: "card", id: "custom-mock", open: !!(st.mockPreset && st.mockPreset.subject === st.subject), style: { marginBottom: "12px" } },
       h("summary", { style: { cursor: "pointer", fontWeight: "700", fontSize: "1.1em" } }, "🛠️ Build my own mock"),
       h("p", { class: "muted small" }, "Choose the topics in your upcoming test. Your timed mock is made from RevisionBook's AQA-style questions, at about one mark per minute."), body);
     let loaded = false;
@@ -248,43 +542,31 @@ const Study = (() => {
       try {
         const data = await api("mock/custom?" + qs({ subject }));
         const chosen = new Set();
+        const preset = st.mockPreset && st.mockPreset.subject === subject ? st.mockPreset : null;
         let preview = null, request = null;
         const tier = h("select", { id: "custom-tier" }, Object.keys(data.tiers).map((t) => h("option", { value: t, selected: t === "Higher" }, t)));
         if (data.tiers.Higher) tier.value = "Higher";
+        if (preset) {
+          const coverage = (t) => (data.tiers[t] || []).filter((x) => preset.topics.includes(x.id)).length;
+          if (data.tiers[preset.tier]) tier.value = preset.tier;
+          if (!coverage(preset.tier) || !data.tiers[preset.tier]) {
+            const best = Object.keys(data.tiers).sort((a, b) => coverage(b) - coverage(a))[0];
+            if (best) tier.value = best;
+          }
+          for (const t of data.tiers[tier.value] || []) if (preset.topics.includes(t.id)) chosen.add(t.id);
+        }
         const length = h("select", { id: "custom-length" }, [30, 45, 60, 90].map((n) => h("option", { value: String(n) }, n + " minutes (about " + n + " marks)")), h("option", { value: "marks" }, "Choose a marks target"));
         const marks = h("input", { type: "number", id: "custom-marks", min: 5, max: 180, step: 1, value: 30, "aria-label": "Marks target", style: { width: "90px" } });
-        const marksBox = h("label", { hidden: true }, " Marks ", marks);
-        const search = h("input", { type: "search", id: "custom-search", placeholder: "Search topics, e.g. functions, polygons", "aria-label": "Search topics", style: { width: "100%", boxSizing: "border-box" } });
-        const list = h("div", { id: "custom-topics", style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 280px), 1fr))", gap: "4px 12px", maxHeight: "300px", overflowY: "auto", margin: "8px 0" } });
-        const summary = h("div", { class: "small", id: "custom-selected", style: { margin: "6px 0" } });
+        if (preset) {
+          if ([30, 45, 60, 90].includes(preset.minutes)) length.value = String(preset.minutes);
+          else { length.value = "marks"; marks.value = String(preset.minutes); }
+        }
+        const marksBox = h("label", { hidden: length.value !== "marks" }, " Marks ", marks);
         const messages = h("div", {});
         const out = h("div", { id: "custom-preview" });
         const current = () => data.tiers[tier.value] || [];
         const invalidate = () => { preview = null; request = null; out.innerHTML = ""; };
-        const matches = () => {
-          const terms = search.value.toLowerCase().split(/[,;]/).map((s) => s.trim()).filter(Boolean);
-          return current().filter((t) => {
-            if (!terms.length) return true;
-            const text = (t.name + " " + t.group + " " + t.search + " " + t.id).toLowerCase();
-            return terms.some((term) => text.includes(term) || (term.length > 3 && term.endsWith("s") && text.includes(term.slice(0, -1))));
-          });
-        };
-        const drawSummary = () => {
-          summary.innerHTML = "";
-          summary.append(h("b", {}, chosen.size + " topic" + (chosen.size === 1 ? "" : "s") + " selected"));
-          if (chosen.size) summary.append(": " + current().filter((t) => chosen.has(t.id)).map((t) => t.name).join(", "));
-        };
-        const draw = () => {
-          list.innerHTML = "";
-          for (const t of matches()) {
-            list.append(h("label", { style: { display: "flex", gap: "6px", alignItems: "flex-start", padding: "4px", cursor: "pointer" } },
-              h("input", { type: "checkbox", class: "custom-topic", style: { flex: "none", marginTop: "4px" }, value: t.id, checked: chosen.has(t.id), onchange: (e) => { if (e.target.checked) chosen.add(t.id); else chosen.delete(t.id); invalidate(); drawSummary(); } }),
-              h("span", {}, (t.parent ? t.group + " → " : "") + t.name, h("span", { class: "muted small" }, " (" + t.count + ")"))));
-          }
-          if (!list.children.length) list.append(h("p", { class: "muted" }, "No topics found."));
-          drawSummary();
-        };
-        search.addEventListener("input", draw);
+        const { search, list, summary, matches, draw, drawSummary } = topicPicker("custom", chosen, current, invalidate);
         tier.addEventListener("change", () => {
           const ids = new Set(current().map((t) => t.id));
           let removed = 0;
@@ -333,6 +615,7 @@ const Study = (() => {
             h("button", { class: "btn line sm", onclick: () => { chosen.clear(); invalidate(); draw(); } }, "Clear selection")),
           summary, build, messages, out);
         draw();
+        if (preset) st.mockPreset = null;
       } catch (e) { loaded = false; body.innerHTML = ""; body.append(errBox(e)); }
     });
     return card;
@@ -348,7 +631,10 @@ const Study = (() => {
     const sel = h("select", { id: "mock-paper" }, pp.papers.map((p) => h("option", { value: p.id, disabled: p.locked }, (p.locked ? "🔒 " : "") + p.label + " · " + p.minutes + " min")));
     box.append(h("div", { class: "card" }, h("p", {}, "Sit a full paper against the clock. Short answers are marked for you; longer answers you mark yourself against the mark scheme. You get a grade from AQA's published June 2024 boundaries."),
       sel, " ", h("button", { class: "btn sm", id: "mock-start", onclick: async () => { try { st.mock = await api("mock/start", { subject: st.subject, paper: sel.value }); render(); } catch (e) { box.append(errBox(e)); } } }, "⏱️ Start timed mock")));
-    box.append(customBuilder());
+    const builder = customBuilder();
+    box.append(builder);
+    if (builder.open) builder.dispatchEvent(new Event("toggle"));
+    if (st.mockPreset) setTimeout(() => builder.scrollIntoView({ block: "start" }), 0);
     if (hist.sets.length) box.append(h("div", { class: "card", id: "mock-sets" }, hist.sets.map((s) => h("div", {}, "Set " + s.set + " (" + s.tier + "): " + s.score + "/" + s.max + " → " + (s.prediction ? "grade " + s.prediction.grade + " · " + s.prediction.boundary : "no boundary")))));
     box.append(h("ul", { id: "mock-history" }, hist.mocks.filter((m) => m.subject === st.subject).map((m) => h("li", { "data-id": m.id }, mockLabel(m) + " · " + m.status + (m.score != null ? " · " + m.score + "/" + m.max_marks : "") + (m.result && m.result.prediction && m.result.prediction.grade ? " · grade " + m.result.prediction.grade : "") + (m.late ? " · late" : ""),
       m.status !== "open" ? [" ", h("button", { class: "btn line sm mock-view", onclick: async () => { try { const r = await api("mock/" + m.id); st.mock = null; box.innerHTML = ""; mockResult(box, m.id, r, true); } catch (e) { box.append(errBox(e)); } } }, m.status === "marking" ? "Finish marking" : "View mark scheme")] : null))));
@@ -548,14 +834,23 @@ const Study = (() => {
       const r = await api("students").catch(() => ({ students: [] }));
       st.students = r.students;
       if (st.student && !subjects().includes(st.subject)) st.subject = "maths";
-      root.append(h("div", { class: "card" }, h("label", {}, "Viewing ", h("select", { id: "study-student", onchange: (e) => { st.student = e.target.value; if (st.student && st.tab === "practice") st.tab = "heatmap"; render(); } },
+      root.append(h("div", { class: "card" }, h("label", {}, "Viewing ", h("select", { id: "study-student", onchange: (e) => { st.student = e.target.value; st.planSession = null; st.mockPreset = null; st.mistakeFilter = null; if (st.student && st.tab === "practice") st.tab = "heatmap"; render(); } },
         h("option", { value: "" }, "my own account"), r.students.map((s) => h("option", { value: s.id, selected: st.student === s.id }, s.email))))));
     }
-    root.append(h("div", { class: "chips", id: "study-subjects" }, subjects().map((s) => h("button", { class: "chip" + (s === st.subject ? " on" : ""), "data-s": s, onclick: () => { st.subject = s; st.q = null; st.topic = null; render(); } }, subjName(s)))));
+    root.append(h("div", { class: "chips", id: "study-subjects" }, subjects().map((s) => h("button", { class: "chip" + (s === st.subject ? " on" : ""), "data-s": s, onclick: () => { st.subject = s; st.q = null; st.topic = null; st.planSession = null; st.mockPreset = null; st.mistakeFilter = null; render(); } }, subjName(s)))));
     const TABS = [["heatmap", "🌡️ Topic heatmap"], ["practice", "✏️ Practice + hints"], ["mistakes", "📕 Mistake Book"], ["mock", "⏱️ Timed mock"], ["warmup", "🔥 Daily warm-up"], ["flash", "🃏 Flashcards"], ["plan", "🗓️ Study plan"], ["share", isTutor() ? "👥 My students" : "👥 Share with tutor"]].concat(isTutor() && !st.student ? [["dashboard", "📊 Dashboard"]] : [], !isTutor() ? [["homework", "📚 Homework"]] : [], [["report", "👪 Parent report"]]);
-    root.append(h("div", { class: "chips", id: "study-tabs", style: { margin: "12px 0" } }, TABS.map(([k, t]) => h("button", { class: "chip" + (k === st.tab ? " on" : ""), "data-tab": k, onclick: () => { st.tab = k; render(); } }, t))));
+    root.append(h("div", { class: "chips", id: "study-tabs", style: { margin: "12px 0" } }, TABS.map(([k, t]) => h("button", { class: "chip" + (k === st.tab ? " on" : ""), "data-tab": k, onclick: () => { st.tab = k; st.planSession = null; st.mockPreset = null; st.mistakeFilter = null; render(); } }, t))));
     const box = h("div", { id: "study-body" });
     root.append(box);
+    if (st.tab === "heatmap") {
+      const holder = h("div", { id: "study-today-home" });
+      root.insertBefore(holder, box);
+      api("plan?" + qs({ student: st.student })).then((cur) => {
+        if (!holder.isConnected) return;
+        const card = todayCard(cur);
+        if (card) holder.append(card);
+      }).catch(() => {});
+    }
     try { await ({ dashboard: dashboardTab, homework: homeworkTab, report: reportTab, mock: mockTab, warmup: warmupTab, flash: flashTab, heatmap: heatmapTab, practice: practiceTab, mistakes: mistakesTab, plan: planTab, share: shareTab })[st.tab](box); }
     catch (e) { box.append(errBox(e)); }
     root.dataset.ready = "1";
