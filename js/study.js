@@ -196,18 +196,160 @@ const Study = (() => {
   const gradeBox = (pr) => !pr ? null : h("div", { class: "card", id: "mock-grade" }, h("b", {}, pr.grade ? (pr.estimate ? "Estimated grade: " : "Predicted grade: ") + pr.grade : "No grade prediction"),
     h("div", { class: "small muted" }, (pr.boundary ? pr.boundary + ". " : "") + (pr.note || "")), pr.source ? h("div", { class: "small" }, h("a", { href: pr.source.url, target: "_blank", rel: "noopener" }, pr.source.title)) : null);
 
+  // ---------- build my own mock ----------
+  async function customPdf(M) {
+    await refreshFiles();
+    const absolute = (f) => new URL(fileSrc(f), new URL(".", location.href)).href;
+    let body = "<p>" + esc(subjName(M.subject || st.subject)) + " · " + M.minutes + " minutes · " + M.paper.total_marks + " marks</p>";
+    M.questions.forEach((x, i) => {
+      const content = x.images && x.images.length
+        ? x.images.map((im) => '<img class="qimg" src="' + esc(absolute(im)) + '" style="max-width:100%">').join("")
+        : '<div style="white-space:pre-wrap">' + esc(x.text) + "</div>";
+      body += '<div style="margin:18px 0"><h3>Question ' + (i + 1) + ' <span class="muted small">(' + x.marks + (x.marks === 1 ? " mark" : " marks") + ")</span></h3>" + content + '<div style="height:60px"></div></div>';
+    });
+    if (M.questions.some((x) => x.answers)) {
+      body += '<div style="page-break-before:always"><h2>Mark scheme and worked solutions</h2>';
+      M.questions.forEach((x, i) => {
+        body += "<h3>Question " + (i + 1) + "</h3>";
+        const clean = (v) => esc(String(v ?? "").split("<br>").join(" "));
+        body += "<ul>" + (x.answers || []).map((a) => "<li>" + clean(a) + "</li>").join("") + "</ul>";
+        if (x.solution && x.solution.length) body += "<p><b>Worked solution</b></p><ol>" + x.solution.map((a) => "<li>" + clean(a) + "</li>").join("") + "</ol>";
+      });
+      body += "</div>";
+    }
+    await exportHtmlPdf("Custom mock worksheet", body, "custom-mock.pdf");
+  }
+  const customPdfButton = (get, id) => {
+    const b = h("button", { class: "btn line sm", id: id || null, onclick: async () => {
+      b.disabled = true;
+      try { await customPdf(await get()); } catch (e) { b.after(errBox(e)); }
+      b.disabled = false;
+    } }, "⬇️ Save worksheet PDF");
+    return b;
+  };
+  const mockLabel = (m) => m.result && m.result.custom ? m.result.custom.label : m.paper_id;
+  const savedCustomPdf = (id, student) => customPdfButton(async () => {
+    const subject = st.subject;
+    const w = await api("mock/custom/worksheet?" + qs({ id: String(id), student }));
+    return { ...w, subject: w.subject || subject };
+  }, null);
+
+  function customBuilder() {
+    const subject = st.subject;
+    const body = h("div", {});
+    const card = h("details", { class: "card", id: "custom-mock", style: { marginBottom: "12px" } },
+      h("summary", { style: { cursor: "pointer", fontWeight: "700", fontSize: "1.1em" } }, "🛠️ Build my own mock"),
+      h("p", { class: "muted small" }, "Choose the topics in your upcoming test. Your timed mock is made from RevisionBook's AQA-style questions, at about one mark per minute."), body);
+    let loaded = false;
+    card.addEventListener("toggle", async () => {
+      if (!card.open || loaded) return;
+      loaded = true;
+      try {
+        const data = await api("mock/custom?" + qs({ subject }));
+        const chosen = new Set();
+        let preview = null, request = null;
+        const tier = h("select", { id: "custom-tier" }, Object.keys(data.tiers).map((t) => h("option", { value: t, selected: t === "Higher" }, t)));
+        if (data.tiers.Higher) tier.value = "Higher";
+        const length = h("select", { id: "custom-length" }, [30, 45, 60, 90].map((n) => h("option", { value: String(n) }, n + " minutes (about " + n + " marks)")), h("option", { value: "marks" }, "Choose a marks target"));
+        const marks = h("input", { type: "number", id: "custom-marks", min: 5, max: 180, step: 1, value: 30, "aria-label": "Marks target", style: { width: "90px" } });
+        const marksBox = h("label", { hidden: true }, " Marks ", marks);
+        const search = h("input", { type: "search", id: "custom-search", placeholder: "Search topics, e.g. functions, polygons", "aria-label": "Search topics", style: { width: "100%", boxSizing: "border-box" } });
+        const list = h("div", { id: "custom-topics", style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 280px), 1fr))", gap: "4px 12px", maxHeight: "300px", overflowY: "auto", margin: "8px 0" } });
+        const summary = h("div", { class: "small", id: "custom-selected", style: { margin: "6px 0" } });
+        const messages = h("div", {});
+        const out = h("div", { id: "custom-preview" });
+        const current = () => data.tiers[tier.value] || [];
+        const invalidate = () => { preview = null; request = null; out.innerHTML = ""; };
+        const matches = () => {
+          const terms = search.value.toLowerCase().split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+          return current().filter((t) => {
+            if (!terms.length) return true;
+            const text = (t.name + " " + t.group + " " + t.search + " " + t.id).toLowerCase();
+            return terms.some((term) => text.includes(term) || (term.length > 3 && term.endsWith("s") && text.includes(term.slice(0, -1))));
+          });
+        };
+        const drawSummary = () => {
+          summary.innerHTML = "";
+          summary.append(h("b", {}, chosen.size + " topic" + (chosen.size === 1 ? "" : "s") + " selected"));
+          if (chosen.size) summary.append(": " + current().filter((t) => chosen.has(t.id)).map((t) => t.name).join(", "));
+        };
+        const draw = () => {
+          list.innerHTML = "";
+          for (const t of matches()) {
+            list.append(h("label", { style: { display: "flex", gap: "6px", alignItems: "flex-start", padding: "4px", cursor: "pointer" } },
+              h("input", { type: "checkbox", class: "custom-topic", style: { flex: "none", marginTop: "4px" }, value: t.id, checked: chosen.has(t.id), onchange: (e) => { if (e.target.checked) chosen.add(t.id); else chosen.delete(t.id); invalidate(); drawSummary(); } }),
+              h("span", {}, (t.parent ? t.group + " → " : "") + t.name, h("span", { class: "muted small" }, " (" + t.count + ")"))));
+          }
+          if (!list.children.length) list.append(h("p", { class: "muted" }, "No topics found."));
+          drawSummary();
+        };
+        search.addEventListener("input", draw);
+        tier.addEventListener("change", () => {
+          const ids = new Set(current().map((t) => t.id));
+          let removed = 0;
+          for (const id of [...chosen]) if (!ids.has(id)) { chosen.delete(id); removed++; }
+          messages.innerHTML = "";
+          if (removed) messages.append(h("p", { class: "muted small" }, removed + " selected topic" + (removed === 1 ? " was" : "s were") + " removed because no questions are available at this tier."));
+          invalidate(); draw();
+        });
+        length.addEventListener("change", () => { marksBox.hidden = length.value !== "marks"; invalidate(); });
+        marks.addEventListener("input", invalidate);
+        const build = h("button", { class: "btn", id: "custom-build", onclick: async () => {
+          messages.innerHTML = "";
+          if (!chosen.size) { messages.append(h("div", { class: "err" }, "Choose at least one topic.")); return; }
+          const n = Number(length.value === "marks" ? marks.value : length.value);
+          if (!Number.isInteger(n) || n < 5 || n > 180) { messages.append(h("div", { class: "err" }, "Enter a whole number from 5 to 180.")); return; }
+          const req = { subject, tier: tier.value, topics: [...chosen], ...(length.value === "marks" ? { marks: n } : { minutes: n }) };
+          build.disabled = true;
+          try {
+            const p = await api("mock/custom", { ...req, action: "preview" });
+            preview = p; request = { ...req, subject };
+            out.innerHTML = "";
+            const start = h("button", { class: "btn", id: "custom-start", onclick: async () => {
+              start.disabled = true;
+              try {
+                st.mock = { ...(await api("mock/custom", { ...request, action: "start", question_ids: preview.questions.map((x) => x.id) })), subject };
+                render();
+              } catch (e) { out.append(errBox(e)); start.disabled = false; }
+            } }, "⏱️ Start this timed mock");
+            out.append(h("div", { class: "card", style: { marginTop: "12px" } },
+              h("h3", {}, "Your mock is ready"),
+              h("p", {}, p.questions.length + " questions · " + p.paper.total_marks + " marks · " + p.minutes + " minutes. The timer starts when you start the mock."),
+              p.warnings.map((w) => h("p", { class: "banner warn" }, w)),
+              h("ol", { class: "small" }, p.questions.map((x) => h("li", {}, (subject === "maths" && S.unitById[x.topic] ? S.unitById[x.topic].title : x.topic_name || x.topic) + " · " + x.marks + (x.marks === 1 ? " mark" : " marks") + (x.grade_band ? " · " + gradeDiffLabel(x.grade_band) : "")))),
+              h("div", { class: "row", style: { display: "flex", flexWrap: "wrap", gap: "8px" } }, start, customPdfButton(async () => ({ ...p, subject }), "custom-pdf"))));
+          } catch (e) { messages.append(errBox(e)); }
+          build.disabled = false;
+        } }, "Build mock");
+        body.append(
+          h("div", { style: { display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "center", margin: "10px 0" } },
+            data.tiered ? h("label", {}, "Tier ", tier) : null, h("label", {}, "Length ", length), marksBox),
+          h("label", { style: { display: "block" } }, "Topics ", search),
+          h("p", { class: "muted small" }, "Search for one or more topics (separate them with commas), then tick the ones in your test."),
+          list,
+          h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
+            h("button", { class: "btn line sm", id: "custom-select-shown", onclick: () => { for (const t of matches()) chosen.add(t.id); invalidate(); draw(); } }, "Select all shown topics"),
+            h("button", { class: "btn line sm", onclick: () => { chosen.clear(); invalidate(); draw(); } }, "Clear selection")),
+          summary, build, messages, out);
+        draw();
+      } catch (e) { loaded = false; body.innerHTML = ""; body.append(errBox(e)); }
+    });
+    return card;
+  }
+
   async function mockTab(box) {
     if (st.student) {
       const r = await api("mocks?" + qs({ student: st.student }));
-      return box.append(h("ul", { id: "mock-history" }, r.mocks.map((m) => h("li", {}, m.paper_id + " · " + m.status + (m.score != null ? " · " + m.score + "/" + m.max_marks : "") + (m.result && m.result.prediction && m.result.prediction.grade ? " · grade " + m.result.prediction.grade : "")))));
+      return box.append(h("ul", { id: "mock-history" }, r.mocks.map((m) => h("li", {}, mockLabel(m) + " · " + m.status + (m.score != null ? " · " + m.score + "/" + m.max_marks : "") + (m.result && m.result.prediction && m.result.prediction.grade ? " · grade " + m.result.prediction.grade : "")))));
     }
     if (st.mock) return mockRun(box);
     const [pp, hist] = await Promise.all([api("mock/papers?" + qs({ subject: st.subject })), api("mocks")]);
     const sel = h("select", { id: "mock-paper" }, pp.papers.map((p) => h("option", { value: p.id, disabled: p.locked }, (p.locked ? "🔒 " : "") + p.label + " · " + p.minutes + " min")));
     box.append(h("div", { class: "card" }, h("p", {}, "Sit a full paper against the clock. Short answers are marked for you; longer answers you mark yourself against the mark scheme. You get a grade from AQA's published June 2024 boundaries."),
       sel, " ", h("button", { class: "btn sm", id: "mock-start", onclick: async () => { try { st.mock = await api("mock/start", { subject: st.subject, paper: sel.value }); render(); } catch (e) { box.append(errBox(e)); } } }, "⏱️ Start timed mock")));
+    box.append(customBuilder());
     if (hist.sets.length) box.append(h("div", { class: "card", id: "mock-sets" }, hist.sets.map((s) => h("div", {}, "Set " + s.set + " (" + s.tier + "): " + s.score + "/" + s.max + " → " + (s.prediction ? "grade " + s.prediction.grade + " · " + s.prediction.boundary : "no boundary")))));
-    box.append(h("ul", { id: "mock-history" }, hist.mocks.filter((m) => m.subject === st.subject).map((m) => h("li", { "data-id": m.id }, m.paper_id + " · " + m.status + (m.score != null ? " · " + m.score + "/" + m.max_marks : "") + (m.result && m.result.prediction && m.result.prediction.grade ? " · grade " + m.result.prediction.grade : "") + (m.late ? " · late" : ""),
+    box.append(h("ul", { id: "mock-history" }, hist.mocks.filter((m) => m.subject === st.subject).map((m) => h("li", { "data-id": m.id }, mockLabel(m) + " · " + m.status + (m.score != null ? " · " + m.score + "/" + m.max_marks : "") + (m.result && m.result.prediction && m.result.prediction.grade ? " · grade " + m.result.prediction.grade : "") + (m.late ? " · late" : ""),
       m.status !== "open" ? [" ", h("button", { class: "btn line sm mock-view", onclick: async () => { try { const r = await api("mock/" + m.id); st.mock = null; box.innerHTML = ""; mockResult(box, m.id, r, true); } catch (e) { box.append(errBox(e)); } } }, m.status === "marking" ? "Finish marking" : "View mark scheme")] : null))));
   }
   function mockRun(box) {
@@ -219,6 +361,7 @@ const Study = (() => {
       clearInterval(t);
       try { const r = await api("mock/" + M.id + "/submit", { answers: collect(inputs) }); st.mock = null; box.innerHTML = ""; mockResult(box, M.id, r); } catch (e) { box.append(errBox(e)); }
     } }, "Submit")));
+    if (M.paper.custom) box.append(h("div", { style: { margin: "8px 0" } }, h("span", { class: "muted small" }, M.paper.total_marks + " marks · "), customPdfButton(async () => M, "custom-running-pdf"), (M.warnings || []).map((w) => h("p", { class: "banner warn" }, w))));
     for (const x of M.questions) box.append(qCard(x, inputs));
     if (typeof renderMath === "function") renderMath(box);
   }
@@ -239,13 +382,14 @@ const Study = (() => {
       h("b", {}, (w.q_num != null ? "Q" + w.q_num : w.q) + (w.label ? " (" + w.label + ")" : "")), " · ", w.auto ? (w.got === w.max ? "✅ " : "❌ ") + w.got + "/" + w.max + " · you: " + (w.given || "—") + " · answer: " + (w.answer ?? "") : "Self-mark: ",
       !w.auto && r.pending_self_marks ? (self[w.q + "|" + w.i] = h("input", { type: "number", min: 0, max: w.max, value: w.self ?? 0, class: "self-in", style: { width: "60px" } })) : null,
       !w.auto && !r.pending_self_marks && w.self != null ? w.self + "" : null, !w.auto ? " / " + w.max : null,
-      msBlock(w)));
+      msBlock(w), w.solution && w.solution.length ? h("div", { class: "mock-solution", style: { marginTop: "6px" } }, h("b", {}, "Worked solution"), h("ol", {}, w.solution.map((x) => h("li", {}, String(x).split("<br>").join(" "))))) : null));
     box.append(list);
     if (r.pending_self_marks) box.append(h("button", { class: "btn", id: "mock-finish", onclick: async () => {
       const marks = {}; for (const [k, el] of Object.entries(self)) marks[k] = Number(el.value);
       try { const f = await api("mock/" + id + "/selfmark", { marks }); box.innerHTML = ""; mockResult(box, id, f, fromHistory); } catch (e) { box.append(errBox(e)); }
     } }, "Finish marking"));
     else box.append(gradeBox(r.prediction));
+    if (r.custom) box.append(h("div", { style: { marginTop: "8px" } }, savedCustomPdf(id)));
     box.append(h("div", { style: { marginTop: "8px" } }, h("button", { class: "btn line sm", id: "mock-back", onclick: () => render() }, "← Back to timed mocks")));
     if (typeof renderMath === "function") renderMath(box);
   }

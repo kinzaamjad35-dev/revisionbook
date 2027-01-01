@@ -11,6 +11,7 @@ import { aiCall } from './ai.mjs';
 import { BANKS, bankPrefix } from './banks.mjs';
 import { HttpError, sha256 } from './util.mjs';
 import { needUser, target, entOf, subjectOk, visible, question, topicOf, topicName, addMistake } from './study.mjs';
+import { customOf, customEnt, originalPool, isTiered, customTopics, assignedTopic, chooseCustom } from './custom-mock.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let GB = null;
@@ -95,14 +96,97 @@ async function mockStart(ident, b) {
   const r = await one("insert into kms.mocks(user_id,subject,paper_id,ends_at,max_marks) values($1,$2,$3,now()+($4||' minutes')::interval,$5) returning id, started_at, ends_at", [u.id, subject, p.id, String(minutes), qs.reduce((s, x) => s + (Number(x.marks) || 0), 0)]);
   return { ok: true, id: r.id, paper: { id: p.id, label: p.label, tier: p.tier, total_marks: p.total_marks }, minutes, started_at: r.started_at, ends_at: r.ends_at, questions: qs.map(publicQ) };
 }
+// ---------- custom topic mocks ----------
+// The selected question IDs live in the existing result JSON, so no database migration is needed.
+async function customContext(ident, b) {
+  const u = needUser(ident);
+  if (!b || typeof b !== 'object') throw new HttpError(400, 'CUSTOM', 'Choose your topics and test length.');
+  const subject = subjectOk(String(b.subject || 'maths'));
+  const ent = customEnt(await effective(ident));
+  return { u, subject, ent, all: originalPool(await visible(subject, ent)) };
+}
+async function customMock(ident, b) {
+  const { u, subject, all } = await customContext(ident, b);
+  const tiered = isTiered(subject, all);
+  const tier = tiered ? b.tier : 'Untiered';
+  if (tiered && !['Foundation', 'Higher'].includes(tier)) throw new HttpError(400, 'TIER', 'Choose Foundation or Higher.');
+  if (!Array.isArray(b.topics) || !b.topics.length || b.topics.length > 200 || b.topics.some((t) => typeof t !== 'string')) throw new HttpError(400, 'TOPICS', 'Choose at least one topic.');
+  const topics = [...new Set(b.topics)];
+  const byMarks = b.marks != null;
+  const target = Number(byMarks ? b.marks : b.minutes);
+  if (!Number.isInteger(target) || target < 5 || target > 180) throw new HttpError(400, 'LENGTH', 'Choose between 5 and 180 minutes or marks.');
+  const selected = new Set(topics);
+  const pool = all.filter((x) => (!tiered || x.tier === tier) && assignedTopic(x, selected));
+  const available = new Set(pool.flatMap((x) => [(x.units || [])[0] || x.topic || 'other', topicOf(x)]));
+  if (topics.some((t) => !available.has(t))) throw new HttpError(400, 'TOPICS', 'One or more chosen topics have no questions available to your account at this tier. Choose other topics or change tier.');
+
+  let qs;
+  if (b.action === 'start' && b.question_ids != null) {
+    if (!Array.isArray(b.question_ids) || !b.question_ids.length || b.question_ids.length > 180 || new Set(b.question_ids).size !== b.question_ids.length) throw new HttpError(400, 'QUESTIONS', 'Build the mock again.');
+    const byId = new Map(pool.map((x) => [x.id, x]));
+    qs = b.question_ids.map((id) => byId.get(id));
+    if (qs.some((x) => !x)) throw new HttpError(402, 'LOCKED', 'One or more questions are not available for this mock. Build the mock again.', { subject });
+    const sum = qs.reduce((n, x) => n + Number(x.marks), 0);
+    if (sum > Math.max(target, ...qs.map((x) => Number(x.marks))) + Math.max(...qs.map((x) => Number(x.marks)))) throw new HttpError(400, 'LENGTH', 'Build the mock again.');
+  } else {
+    const seen = new Set((await q('select distinct question_id from kms.study_attempts where user_id=$1 and subject=$2', [u.id, subject])).map((r) => r.question_id));
+    qs = chooseCustom(pool, topics, target, tier, seen);
+  }
+  if (!qs.length) throw new HttpError(400, 'TOPICS', 'No questions are available for these topics.');
+  const total = qs.reduce((n, x) => n + Number(x.marks), 0);
+  const minutes = byMarks ? total : target;
+  const missing = topics.filter((t) => !qs.some((x) => assignedTopic(x, selected) === t || (x.units || [])[0] === t));
+  const warnings = [];
+  if (Math.abs(total - target) > Math.max(2, Math.round(target * 0.1))) warnings.push('This mock has ' + total + ' marks rather than ' + target + ', based on the questions available for your choices.');
+  if (missing.length) {
+    const names = new Map((customTopics(subject, all).tiers[tier] || []).map((t) => [t.id, t.name]));
+    warnings.push('Could not include every chosen topic: ' + missing.map((t) => names.get(t) || t).join(', ') + '. Choose a longer test or fewer topics to include them all.');
+  }
+  const label = 'Custom mock' + (tier !== 'Untiered' ? ' · ' + tier : '');
+  const questions = qs.map((x, i) => ({ ...publicQ(x), n: i + 1, topic_name: topicName(x), grade_band: x.grade_band || null }));
+  const paper = { id: 'custom', label, tier, total_marks: total, custom: true };
+  if (b.action !== 'start') return { ok: true, preview: true, paper, minutes, target, warnings, questions };
+  const custom = { ids: qs.map((x) => x.id), tier, minutes, target, label };
+  const r = await one("insert into kms.mocks(user_id,subject,paper_id,ends_at,max_marks,result) values($1,$2,$3,now()+($4||' minutes')::interval,$5,$6::jsonb) returning id, started_at, ends_at", [u.id, subject, 'custom', String(minutes), total, JSON.stringify({ custom })]);
+  return { ok: true, id: r.id, paper, minutes, warnings, started_at: r.started_at, ends_at: r.ends_at, questions };
+}
+async function mockQuestions(mk, ent) {
+  const all = await visible(mk.subject, ent);
+  const c = customOf(mk);
+  if (!c) return all.filter((x) => x.paper === mk.paper_id);
+  const byId = new Map(originalPool(all).map((x) => [x.id, x]));
+  return c.ids.map((id, i) => { const x = byId.get(id); return x ? { ...x, n: i + 1 } : null; });
+}
+async function customWorksheet(ident, { id, student }) {
+  const t = await target(ident, student);
+  const ent = customEnt(await effective(ident));
+  const mk = await one('select * from kms.mocks where id=$1 and user_id=$2', [Number(id), t.uid]);
+  if (!mk || !customOf(mk)) throw new HttpError(404, 'NOT_FOUND', 'No such custom mock.');
+  const c = customOf(mk);
+  const qs = await mockQuestions(mk, ent);
+  if (qs.some((x) => !x)) throw new HttpError(402, 'LOCKED', 'Some questions in this mock are no longer available to your account.', { subject: mk.subject });
+  return {
+    subject: mk.subject,
+    paper: { id: 'custom', label: c.label, tier: c.tier, total_marks: mk.max_marks, custom: true }, minutes: c.minutes,
+    questions: qs.map((x) => ({
+      ...publicQ(x),
+      ...(mk.status !== 'open' ? {
+        solution: Array.isArray(x.solution) ? x.solution.map(String) : x.solution ? [String(x.solution)] : [],
+        answers: partsOf(x).flatMap((p) => markSchemeLines(p).map((l) => (p.label ? '(' + p.label + ') ' : '') + l)),
+      } : {}),
+    })),
+  };
+}
+
 async function finish(mock, uid, rows, ent) {
   const spec = await specOf(mock.subject);
   const papers = await papersFor(mock.subject, ent);
-  const paper = papers.find((x) => x.id === mock.paper_id) || {};
+  const custom = customOf(mock);
+  const paper = custom ? { tier: custom.tier } : papers.find((x) => x.id === mock.paper_id) || {};
   const score = rows.reduce((s, r) => s + r.got, 0), max = rows.reduce((s, r) => s + r.max, 0);
   const pending = rows.filter((r) => !r.auto && r.self == null).length;
   const prediction = predict(spec, paper, score, max);
-  return { score, max, pct: max ? Math.round((score / max) * 100) : 0, pending_self_marks: pending, prediction };
+  return { score, max, pct: max ? Math.round((score / max) * 100) : 0, pending_self_marks: pending, prediction: custom ? null : prediction, ...(custom ? { custom } : {}) };
 }
 async function mockSubmit(ident, id, b) {
   const u = needUser(ident);
@@ -110,14 +194,16 @@ async function mockSubmit(ident, id, b) {
   if (!mk) throw new HttpError(404, 'NOT_FOUND', 'No such mock.');
   if (mk.status !== 'open') throw new HttpError(409, 'DONE', 'This mock has already been submitted.');
   const ent = await effective(ident);
-  const qs = (await visible(mk.subject, ent)).filter((x) => x.paper === mk.paper_id);
+  const custom = customOf(mk);
+  const qs = await mockQuestions(mk, ent);
+  if (custom && qs.some((x) => !x)) throw new HttpError(402, 'LOCKED', 'Some questions in this mock are no longer available to your account.', { subject: mk.subject });
   const ans = b.answers || {};
   const late = Date.now() > new Date(mk.ends_at).getTime() + 2 * 60e3;
   const rows = [];
   for (const x of qs) partsOf(x).forEach((p, i) => {
     const given = String((ans[x.id] || {})[i] ?? '').slice(0, 200);
     const auto = autoMarkable(p);
-    rows.push({ q: x.id, i, label: p.label, topic: topicOf(x), max: Number(p.marks) || 0, auto, given, got: auto && sameAnswer(given, p) ? Number(p.marks) || 0 : 0, answer: p.answer ?? null, markscheme: markSchemeLines(p), q_num: x.n ?? null, self: null });
+    rows.push({ q: x.id, i, label: p.label, topic: topicOf(x), max: Number(p.marks) || 0, auto, given, got: auto && sameAnswer(given, p) ? Number(p.marks) || 0 : 0, answer: p.answer ?? null, markscheme: markSchemeLines(p), q_num: x.n ?? null, self: null, ...(custom && i === partsOf(x).length - 1 ? { solution: Array.isArray(x.solution) ? x.solution.map(String) : x.solution ? [String(x.solution)] : [] } : {}) });
   });
   const res = await finish(mk, u.id, rows, ent);
   await q("update kms.mocks set status=$2, submitted_at=now(), late=$3, rows=$4::jsonb, score=$5, result=$6::jsonb where id=$1", [mk.id, res.pending_self_marks ? 'marking' : 'done', late, JSON.stringify(rows), res.score, JSON.stringify(res)]);
@@ -174,7 +260,7 @@ async function mockGet(ident, id, { student } = {}) {
   // older mocks were saved without mark-scheme comments / levels: rebuild their mark scheme from the questions
   try {
     const ent = await entOf(t.uid);
-    const qs = (await visible(mk.subject, ent)).filter((x) => x.paper === mk.paper_id);
+    const qs = (await mockQuestions(mk, ent)).filter(Boolean);
     const byId = new Map(qs.map((x) => [x.id, x]));
     rows = rows.map((r) => { const x = byId.get(r.q); const pt = x && partsOf(x)[r.i]; return { ...r, q_num: r.q_num ?? (x ? x.n ?? null : null), markscheme: pt ? markSchemeLines(pt) : r.markscheme || [] }; });
   } catch {}
@@ -302,6 +388,9 @@ export async function study2Route(p, m, ident, url, readBody) {
   let mm;
   if (p === '/api/study/mock/papers') return mockPapers(ident, sp);
   if (p === '/api/study/mock/start' && m === 'POST') return mockStart(ident, await readBody());
+  if (p === '/api/study/mock/custom' && m === 'GET') { const c = await customContext(ident, sp); return customTopics(c.subject, c.all); }
+  if (p === '/api/study/mock/custom' && m === 'POST') return customMock(ident, await readBody());
+  if (p === '/api/study/mock/custom/worksheet' && m === 'GET') return customWorksheet(ident, sp);
   if ((mm = p.match(/^\/api\/study\/mock\/(\d+)\/submit$/)) && m === 'POST') return mockSubmit(ident, mm[1], await readBody());
   if ((mm = p.match(/^\/api\/study\/mock\/(\d+)\/selfmark$/)) && m === 'POST') return mockSelfMark(ident, mm[1], await readBody());
   if ((mm = p.match(/^\/api\/study\/mock\/(\d+)$/)) && m === 'GET') return mockGet(ident, mm[1], sp);
