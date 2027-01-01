@@ -20,6 +20,35 @@ const Study = (() => {
     return pre ? Account.apiJson("content/" + pre + "original_questions.json") : [];
   }
 
+  const fileSrc = (f) => "api/file?path=" + encodeURIComponent(/^(original\/|[a-z]+\/[a-z-]+\/(pdfs|qimg|img)\/)/.test(f) ? f : "qimg/" + f) + "&t=" + encodeURIComponent(Account.me.fileToken);
+  let fileRefresh = null;
+  const refreshFiles = () => {
+    if (!fileRefresh) fileRefresh = Account.refresh().catch(() => null).finally(() => { fileRefresh = null; });
+    return fileRefresh;
+  };
+  const qImages = (x, lazy = false) => (x.images || []).map((f) => {
+    const img = h("img", { class: "qimg", src: fileSrc(f), style: { maxWidth: "100%" }, alt: "Question " + (x.n || "") + " and its diagrams", loading: lazy ? "lazy" : null });
+    let retried = false;
+    img.addEventListener("error", async () => {
+      if (!retried) {
+        retried = true;
+        await refreshFiles();
+        if (Account.me && Account.me.fileToken) { img.src = fileSrc(f) + "&retry=1"; return; }
+      }
+      if (img.style.display === "none") return;
+      const notice = h("div", { class: "err qimg-error" }, "The question image could not be loaded. ",
+        h("button", { class: "btn line sm", onclick: async () => {
+          await refreshFiles();
+          notice.remove();
+          img.style.display = "";
+          img.src = fileSrc(f) + "&retry=" + Date.now();
+        } }, "Retry image"));
+      img.style.display = "none";
+      img.after(notice);
+    });
+    return img;
+  });
+
   async function heatmapTab(box) {
     const hm = await api("heatmap?" + qs({ subject: st.subject, student: st.student }));
     const s = hm.summary;
@@ -66,7 +95,7 @@ const Study = (() => {
     box.append(h("div", { class: "card", id: "study-q", "data-q": x.id },
       h("div", { class: "muted small" }, (x.label || "") + " · " + (x.marks || 1) + " mark" + ((x.marks || 1) > 1 ? "s" : "")),
       h("div", { style: { whiteSpace: "pre-wrap", margin: "8px 0" } }, x.text),
-      (x.images || []).map((f) => h("img", { class: "qimg", src: fileSrc(f), style: { maxWidth: "100%" }, alt: "" })),
+      qImages(x),
       h("div", { class: "row", style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
         h("button", { class: "btn ghost sm", id: "hint-next", onclick: () => showHints(Math.min(3, st.hintLevel + 1)) }, "💡 Next hint"),
         h("button", { class: "btn ghost sm", id: "hint-solution", onclick: () => showHints(3) }, "📖 Worked solution"),
@@ -85,15 +114,28 @@ const Study = (() => {
     const r = await api("mistakes?" + qs({ subject: st.subject, student: st.student }));
     box.append(h("p", { class: "muted", id: "mistake-summary" }, r.open + " open · " + r.due + " due for review"));
     const list = h("div", { id: "mistake-list" });
+    // The server returns only questions this account can see, so locked questions stay hidden.
+    const questionMaps = new Map();
+    await Promise.all([...new Set(r.mistakes.map((m) => m.subject))].map(async (subject) => {
+      try { questionMaps.set(subject, new Map((await questionsFor(subject)).map((x) => [x.id, x]))); }
+      catch (e) { questionMaps.set(subject, new Map()); }
+    }));
     for (const m of r.mistakes) list.append(h("div", { class: "card mistake " + m.status, "data-id": m.id },
       h("b", {}, m.question_id), " · ", m.topic, " · ", h("span", { class: "muted" }, m.reason + " · box " + Math.min(m.box, 5) + (m.status === "fixed" ? " · fixed ✅" : " · next " + new Date(m.next_review).toLocaleDateString())),
       m.note ? h("div", { class: "small" }, m.note) : null,
+      (() => {
+        const x = questionMaps.get(m.subject)?.get(m.question_id);
+        if (!x) return null;
+        return h("div", { class: "mistake-question" },
+          (x.images || []).length ? qImages(x, true) : h("div", { style: { whiteSpace: "pre-wrap", margin: "6px 0" } }, x.text));
+      })(),
       !st.student && m.status === "open" ? h("div", { class: "row", style: { display: "flex", gap: "6px", marginTop: "6px" } },
         h("button", { class: "btn ok sm review-ok", onclick: async () => { await api("mistakes/" + m.id, { got_it: true }); render(); } }, "Got it now"),
         h("button", { class: "btn line sm review-again", onclick: async () => { await api("mistakes/" + m.id, { got_it: false }); render(); } }, "Still wrong"),
         h("button", { class: "btn line sm", onclick: () => { st.tab = "practice"; st.q = m.question_id; render(); } }, "Try again")) : null));
     if (!r.mistakes.length) list.append(h("p", { class: "muted" }, "No mistakes logged yet. Wrong answers in Practice land here automatically."));
     box.append(list);
+    if (typeof renderMath === "function") renderMath(list);
   }
 
   async function planTab(box) {
@@ -142,11 +184,10 @@ const Study = (() => {
 
 
   // ---------- Wave 2 ----------
-  const fileSrc = (f) => "api/file?path=" + encodeURIComponent(/^(original\/|[a-z]+\/[a-z-]+\/(pdfs|qimg|img)\/)/.test(f) ? f : "qimg/" + f) + "&t=" + encodeURIComponent(Account.me.fileToken);
   const qCard = (x, inputs) => h("div", { class: "card mock-q", "data-q": x.id },
     h("div", { class: "muted small" }, "Q" + (x.n || "") + " · " + x.marks + " mark" + (x.marks > 1 ? "s" : "")),
     h("div", { style: { whiteSpace: "pre-wrap", margin: "6px 0" } }, x.text),
-    (x.images || []).map((f) => h("img", { src: fileSrc(f), style: { maxWidth: "100%" }, alt: "" })),
+    qImages(x),
     x.parts.map((p) => h("label", { class: "mock-part", style: { display: "block", margin: "4px 0" } }, (p.label ? "(" + p.label + ") " : "Answer ") + "[" + p.marks + "] ",
       inputs[x.id + "|" + p.i] = h("input", { type: "text", class: "mock-in", "data-k": x.id + "|" + p.i, placeholder: p.auto ? "your answer" : "write it on paper — you self-mark after", style: { width: "320px" } }))));
   const collect = (inputs) => { const a = {}; for (const [k, el] of Object.entries(inputs)) { const [qid, i] = k.split("|"); (a[qid] ||= {})[i] = el.value; } return a; };
